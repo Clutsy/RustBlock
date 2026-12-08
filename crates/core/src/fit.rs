@@ -6,7 +6,6 @@
 //! unknown rather than turned into a false "fits" verdict.
 
 use std::path::Path;
-use std::process::Command;
 
 use pmetal_gguf::{GgufContent, MetadataValue};
 
@@ -292,18 +291,41 @@ pub fn detect_hardware() -> Hardware {
 
 #[cfg(windows)]
 fn detect_ram() -> Option<u64> {
-    let output = Command::new("powershell")
-        .args([
-            "-NoProfile",
-            "-Command",
-            "(Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory",
-        ])
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
+    // Read the value through kernel32 instead of spawning PowerShell. Besides
+    // being instant, this cannot flash a console window on a GUI launch.
+    #[repr(C)]
+    struct MemoryStatusEx {
+        length: u32,
+        memory_load: u32,
+        total_phys: u64,
+        available_phys: u64,
+        total_page_file: u64,
+        available_page_file: u64,
+        total_virtual: u64,
+        available_virtual: u64,
+        available_extended_virtual: u64,
     }
-    String::from_utf8_lossy(&output.stdout).trim().parse().ok()
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GlobalMemoryStatusEx(buffer: *mut MemoryStatusEx) -> i32;
+    }
+
+    let mut status = MemoryStatusEx {
+        length: std::mem::size_of::<MemoryStatusEx>() as u32,
+        memory_load: 0,
+        total_phys: 0,
+        available_phys: 0,
+        total_page_file: 0,
+        available_page_file: 0,
+        total_virtual: 0,
+        available_virtual: 0,
+        available_extended_virtual: 0,
+    };
+    // SAFETY: `status` is a live, correctly sized MemoryStatusEx and the
+    // Win32 call only fills it in.
+    let ok = unsafe { GlobalMemoryStatusEx(&mut status) } != 0;
+    (ok && status.total_phys > 0).then_some(status.total_phys)
 }
 
 #[cfg(target_os = "linux")]
@@ -320,7 +342,7 @@ fn detect_ram() -> Option<u64> {
 
 #[cfg(target_os = "macos")]
 fn detect_ram() -> Option<u64> {
-    let output = Command::new("sysctl")
+    let output = crate::hidden_command("sysctl")
         .args(["-n", "hw.memsize"])
         .output()
         .ok()?;
@@ -333,7 +355,7 @@ fn detect_ram() -> Option<u64> {
 }
 
 fn detect_vram() -> Option<u64> {
-    let output = Command::new("nvidia-smi")
+    let output = crate::hidden_command("nvidia-smi")
         .args(["--query-gpu=memory.total", "--format=csv,noheader,nounits"])
         .output()
         .ok()?;

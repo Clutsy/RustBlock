@@ -1,19 +1,21 @@
-//! Lossless Prism PQ2_0 -> upstream Q2_0 reblocking.
+//! Lossless Prism ternary -> upstream Q2_0 reblocking.
 //!
-//! The two formats use the same 2-bit ternary codec; only the block grouping
-//! differs. A 128-element PQ2_0 block (`d: f16`, 32 code bytes) is rewritten
-//! as two 64-element Q2_0 blocks that share the same `d` and contain the same
-//! codes split in half. No float round-trip is performed, so the represented
-//! values are bit-identical by construction.
+//! Both Prism formats store exactly the same ternary g128 weights: `PQ2_0`
+//! keeps each trit in a 2-bit slot (34 bytes per 128-element block), while
+//! `PTQ1_0` packs the trits densely in base 3 (28 bytes per block, 1.75 bpw).
+//! Upstream `Q2_0` uses 64-element blocks of 18 bytes. Each 128-element block
+//! is rewritten as two `Q2_0` blocks that share the original fp16 scale and
+//! contain the same trits, so the represented values are bit-identical.
 //!
-//! Tensor offsets are recalculated because a PQ2_0 block is 34 bytes while a
-//! Q2_0 block is 18 bytes. The GGUF header is copied verbatim and only
+//! Tensor offsets are recalculated because a source block is 34 or 28 bytes
+//! while a Q2_0 block is 18 bytes. The GGUF header is copied verbatim and only
 //! fixed-width fields are patched (tensor type, tensor offset, file_type), so
 //! all metadata - including the `prism.hadamard.*` keys - is preserved.
 
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use half::f16;
@@ -21,13 +23,29 @@ use tempfile::NamedTempFile;
 use thiserror::Error;
 
 use crate::gguf::{align_up, patch_u32, patch_u64, Gguf, GgufError};
-use crate::types::{TY_PQ2_0, TY_Q2_0};
+use crate::types::{TY_PQ2_0, TY_PTQ1_0, TY_Q2_0};
 
 /// `LLAMA_FTYPE_MOSTLY_Q2_0` from llama.h (not the same namespace as GGML types).
 pub const LLAMA_FTYPE_MOSTLY_Q2_0: u32 = 41;
 
 const IO_BUF_SIZE: usize = 8 * 1024 * 1024;
 const REBLOCK_CHUNK_BLOCKS: usize = IO_BUF_SIZE / 34;
+const Q2_BLOCK: usize = 18;
+const PQ2_BLOCK: usize = 34;
+const PTQ1_BLOCK: usize = 28;
+const TERNARY_BLOCK_ELEMS: usize = 128;
+
+fn is_ternary_source(ty: u32) -> bool {
+    ty == TY_PQ2_0 || ty == TY_PTQ1_0
+}
+
+fn source_block_bytes(ty: u32) -> Option<usize> {
+    match ty {
+        TY_PQ2_0 => Some(PQ2_BLOCK),
+        TY_PTQ1_0 => Some(PTQ1_BLOCK),
+        _ => None,
+    }
+}
 
 #[derive(Debug, Error)]
 pub enum ConvertError {
@@ -35,11 +53,11 @@ pub enum ConvertError {
     Gguf(#[from] GgufError),
     #[error(transparent)]
     Io(#[from] io::Error),
-    #[error("no PQ2_0 tensors found in the input; nothing to convert")]
+    #[error("no PQ2_0 or PTQ1_0 tensors found in the input; nothing to convert")]
     NoPq2,
     #[error(
-        "PTQ1_0 is not supported: it has no lossless upstream type \
-         (converting it would require lossy requantization)"
+        "PTQ1_0 can only be reblocked losslessly to Q2_0 (target 'reblock'); \
+         any other target would require lossy requantization"
     )]
     Ptq1,
     #[error("tensor '{name}' has unsupported type {ty}")]
@@ -119,7 +137,7 @@ pub struct Report {
     pub input: PathBuf,
     pub output: PathBuf,
     pub tensors_total: usize,
-    pub tensors_pq2: usize,
+    pub tensors_ternary: usize,
     pub old_file_size: u64,
     pub new_file_size: u64,
     pub old_data_size: u64,
@@ -136,7 +154,8 @@ struct Plan {
     new_size: u64,
 }
 
-/// Converts `input` (PQ2_0) into `output` (Q2_0).
+/// Converts Prism `PQ2_0`/`PTQ1_0` tensors in `input` into `Q2_0` in `output`,
+/// copying every other tensor byte-for-byte.
 ///
 /// The source file is opened read-only and never modified. The output is
 /// written to a temporary file in the destination directory and atomically
@@ -150,11 +169,8 @@ pub fn convert(
     let started = Instant::now();
     let g = Gguf::open(input)?;
 
-    if g.has_ptq1() {
-        return Err(ConvertError::Ptq1);
-    }
-    let pq2_count = g.pq2_count();
-    if pq2_count == 0 {
+    let ternary_count = g.ternary_count();
+    if ternary_count == 0 {
         return Err(ConvertError::NoPq2);
     }
     for t in &g.tensors {
@@ -185,7 +201,7 @@ pub fn convert(
                 &g,
                 Phase::Verifying,
                 0,
-                sum_sizes(&g, TY_PQ2_0),
+                sum_ternary_sizes(&g),
             );
             verify_source_full(&g, input, &mut on_progress)?;
         }
@@ -193,7 +209,7 @@ pub fn convert(
             input: input.to_path_buf(),
             output: output.to_path_buf(),
             tensors_total: g.tensors.len(),
-            tensors_pq2: pq2_count,
+            tensors_ternary: ternary_count,
             old_file_size: g.file_len,
             new_file_size,
             old_data_size,
@@ -225,7 +241,7 @@ pub fn convert(
     for plan in &plans {
         let t = &g.tensors[plan.index];
         patch_u64(&mut header, t.offset_pos, plan.new_offset)?;
-        if t.ty == TY_PQ2_0 {
+        if is_ternary_source(t.ty) {
             patch_u32(&mut header, t.type_pos, TY_Q2_0)?;
         }
     }
@@ -250,21 +266,25 @@ pub fn convert(
         src.seek(SeekFrom::Start(g.data_start + t.offset))?;
         let tensor_size = t.size.expect("checked above");
 
-        if t.ty == TY_PQ2_0 {
-            let blocks = tensor_size / 34;
+        if is_ternary_source(t.ty) {
+            let block_bytes = source_block_bytes(t.ty).expect("ternary source has a block size");
+            let blocks = tensor_size / block_bytes as u64;
             let mut remaining = blocks;
-            let mut inbuf = vec![0u8; REBLOCK_CHUNK_BLOCKS * 34];
+            let mut inbuf = vec![0u8; REBLOCK_CHUNK_BLOCKS * block_bytes];
             let mut outbuf = vec![0u8; REBLOCK_CHUNK_BLOCKS * 36];
             let mut done = plan.new_offset;
 
             while remaining > 0 {
                 let n = remaining.min(REBLOCK_CHUNK_BLOCKS as u64) as usize;
-                src.read_exact(&mut inbuf[..n * 34])?;
+                src.read_exact(&mut inbuf[..n * block_bytes])?;
                 for i in 0..n {
-                    reblock_block(
-                        &inbuf[i * 34..i * 34 + 34],
-                        &mut outbuf[i * 36..i * 36 + 36],
-                    );
+                    let src_block = &inbuf[i * block_bytes..(i + 1) * block_bytes];
+                    let dst_block = &mut outbuf[i * 36..(i + 1) * 36];
+                    if t.ty == TY_PQ2_0 {
+                        reblock_block(src_block, dst_block);
+                    } else {
+                        reblock_ptq1_block(src_block, dst_block);
+                    }
                 }
                 tmp.write_all(&outbuf[..n * 36])?;
                 remaining -= n as u64;
@@ -335,7 +355,7 @@ pub fn convert(
         input: input.to_path_buf(),
         output: output.to_path_buf(),
         tensors_total: g.tensors.len(),
-        tensors_pq2: pq2_count,
+        tensors_ternary: ternary_count,
         old_file_size: g.file_len,
         new_file_size,
         old_data_size,
@@ -397,10 +417,10 @@ fn emit_phase(
     emit(cb, phase, 0, "", g.tensors.len(), bytes_done, bytes_total);
 }
 
-fn sum_sizes(g: &Gguf, ty: u32) -> u64 {
+fn sum_ternary_sizes(g: &Gguf) -> u64 {
     g.tensors
         .iter()
-        .filter(|t| t.ty == ty)
+        .filter(|t| is_ternary_source(t.ty))
         .filter_map(|t| t.size)
         .fold(0u64, |acc, size| acc.saturating_add(size))
 }
@@ -419,14 +439,16 @@ fn plan_layout(g: &Gguf) -> Result<Vec<Plan>, ConvertError> {
             ty: t.ty,
         })?;
 
-        let new_size = if t.ty == TY_PQ2_0 {
-            if size % 34 != 0 {
+        let new_size = if let Some(block_bytes) = source_block_bytes(t.ty) {
+            if size % block_bytes as u64 != 0 {
                 return Err(ConvertError::Verify(format!(
-                    "tensor '{}' has a PQ2_0 size that is not a multiple of 34",
-                    t.name
+                    "tensor '{}' has a {}-byte block size that does not divide its {}-byte payload",
+                    t.name, block_bytes, size
                 )));
             }
-            (size / 34).checked_mul(36).ok_or(ConvertError::Overflow)?
+            (size / block_bytes as u64)
+                .checked_mul(36)
+                .ok_or(ConvertError::Overflow)?
         } else {
             size
         };
@@ -454,6 +476,80 @@ fn reblock_block(src: &[u8], dst: &mut [u8]) {
     // Block 2: same d, second 64 codes.
     dst[18..20].copy_from_slice(&src[0..2]);
     dst[20..36].copy_from_slice(&src[18..34]);
+}
+
+/// Decode table for the base-3 trit packing: `TRIT[n][byte]` is the signed
+/// trit stored at base-3 digit position `n` of `byte`.
+fn ptq1_trit_table() -> &'static [[i8; 256]; 5] {
+    static TABLE: OnceLock<[[i8; 256]; 5]> = OnceLock::new();
+    TABLE.get_or_init(|| {
+        let mut table = [[0i8; 256]; 5];
+        let mut pow = 1u32;
+        for row in &mut table {
+            for (byte, slot) in row.iter_mut().enumerate() {
+                // Mirrors dequantize_row_ptq1_0: the byte is multiplied by
+                // 3^n modulo 256, then scaled by 3/256 and biased by -1.
+                let q = (byte as u32 * pow) & 0xFF;
+                *slot = (((q * 3) >> 8) as i32 - 1) as i8;
+            }
+            pow = (pow * 3) & 0xFF;
+        }
+        table
+    })
+}
+
+/// Decodes the 128 trits of one PTQ1_0 block in logical element order.
+///
+/// The layout is the Prism base-3 packing, not a plain byte sequence: the
+/// first 80 trits come from the first 16 `qs` bytes, the next 40 from the
+/// remaining 8 `qs` bytes, and the final 8 from `qh`, each in digit-major
+/// order. `d` is the last two bytes of the 28-byte block.
+fn decode_ptq1_trits(src: &[u8], out: &mut [i8; TERNARY_BLOCK_ELEMS]) {
+    debug_assert_eq!(src.len(), PTQ1_BLOCK);
+    let table = ptq1_trit_table();
+    let qs = &src[0..24];
+    let qh = &src[24..26];
+
+    for n in 0..5 {
+        for m in 0..16 {
+            out[n * 16 + m] = table[n][qs[m] as usize];
+        }
+    }
+    for n in 0..5 {
+        for m in 0..8 {
+            out[80 + n * 8 + m] = table[n][qs[16 + m] as usize];
+        }
+    }
+    for n in 0..4 {
+        for h in 0..2 {
+            out[120 + n * 2 + h] = table[n][qh[h] as usize];
+        }
+    }
+}
+
+/// Encodes 64 signed trits as one 18-byte Q2_0 block (`d: f16`, 16 code bytes,
+/// four 2-bit codes per byte, code = trit + 1).
+fn encode_q2_block(d: &[u8], trits: &[i8], dst: &mut [u8]) {
+    debug_assert_eq!(d.len(), 2);
+    debug_assert_eq!(trits.len(), 64);
+    debug_assert_eq!(dst.len(), Q2_BLOCK);
+    dst[0..2].copy_from_slice(d);
+    dst[2..18].fill(0);
+    for (j, &trit) in trits.iter().enumerate() {
+        let code = (trit + 1) as u8;
+        dst[2 + j / 4] |= code << ((j % 4) * 2);
+    }
+}
+
+/// Rewrites one 28-byte PTQ1_0 block into two 18-byte Q2_0 blocks.
+fn reblock_ptq1_block(src: &[u8], dst: &mut [u8]) {
+    debug_assert_eq!(src.len(), PTQ1_BLOCK);
+    debug_assert_eq!(dst.len(), 36);
+    let mut trits = [0i8; TERNARY_BLOCK_ELEMS];
+    decode_ptq1_trits(src, &mut trits);
+    let d = &src[26..28];
+    encode_q2_block(d, &trits[0..64], &mut dst[0..18]);
+    encode_q2_block(d, &trits[64..128], &mut dst[18..36]);
 }
 
 fn write_zeros<W: Write>(w: &mut W, mut n: u64) -> io::Result<()> {
@@ -495,12 +591,29 @@ fn decode_codes(src: &[u8], count: usize, out: &mut [f32]) {
     }
 }
 
+fn decode_ptq1_values(src: &[u8], out: &mut [f32; TERNARY_BLOCK_ELEMS]) {
+    let mut trits = [0i8; TERNARY_BLOCK_ELEMS];
+    decode_ptq1_trits(src, &mut trits);
+    let d = f16::from_bits(u16::from_le_bytes([src[26], src[27]])).to_f32();
+    for (slot, &trit) in out.iter_mut().zip(trits.iter()) {
+        *slot = trit as f32 * d;
+    }
+}
+
+fn decode_ternary_block(ty: u32, src: &[u8], out: &mut [f32; TERNARY_BLOCK_ELEMS]) {
+    match ty {
+        TY_PQ2_0 => decode_codes(src, TERNARY_BLOCK_ELEMS, out),
+        TY_PTQ1_0 => decode_ptq1_values(src, out),
+        _ => unreachable!("not a ternary source type"),
+    }
+}
+
 fn verify_structure(input: &Gguf, output: &Gguf, plans: &[Plan]) -> Result<(), ConvertError> {
     let mut expected = input.header.clone();
     for plan in plans {
         let t = &input.tensors[plan.index];
         patch_u64(&mut expected, t.offset_pos, plan.new_offset)?;
-        if t.ty == TY_PQ2_0 {
+        if is_ternary_source(t.ty) {
             patch_u32(&mut expected, t.type_pos, TY_Q2_0)?;
         }
     }
@@ -538,7 +651,7 @@ fn verify_structure(input: &Gguf, output: &Gguf, plans: &[Plan]) -> Result<(), C
                 "tensor name/shape mismatch at index {i}"
             )));
         }
-        let expected_ty = if t_in.ty == TY_PQ2_0 {
+        let expected_ty = if is_ternary_source(t_in.ty) {
             TY_Q2_0
         } else {
             t_in.ty
@@ -557,9 +670,9 @@ fn verify_structure(input: &Gguf, output: &Gguf, plans: &[Plan]) -> Result<(), C
         }
     }
 
-    if output.pq2_count() != 0 {
+    if output.ternary_count() != 0 {
         return Err(ConvertError::Verify(
-            "output still contains PQ2_0 tensors".into(),
+            "output still contains PQ2_0/PTQ1_0 tensors".into(),
         ));
     }
     if input.file_type.is_some() && output.file_type != Some(LLAMA_FTYPE_MOSTLY_Q2_0) {
@@ -596,25 +709,29 @@ fn verify_source_full(
     cb: &mut Option<&mut dyn FnMut(&Progress)>,
 ) -> Result<(), ConvertError> {
     let mut src = File::open(input)?;
-    let mut inbuf = vec![0u8; REBLOCK_CHUNK_BLOCKS * 34];
-    let total = sum_sizes(g, TY_PQ2_0);
+    let mut inbuf = vec![0u8; REBLOCK_CHUNK_BLOCKS * PQ2_BLOCK];
+    let total = sum_ternary_sizes(g);
     let mut done = 0u64;
 
     for (index, t) in g.tensors.iter().enumerate() {
-        if t.ty != TY_PQ2_0 {
+        let Some(block_bytes) = source_block_bytes(t.ty) else {
             continue;
-        }
-        let blocks = t.size.expect("checked earlier") / 34;
+        };
+        let blocks = t.size.expect("checked earlier") / block_bytes as u64;
         src.seek(SeekFrom::Start(g.data_start + t.offset))?;
         let mut remaining = blocks;
         while remaining > 0 {
             let n = remaining.min(REBLOCK_CHUNK_BLOCKS as u64) as usize;
-            src.read_exact(&mut inbuf[..n * 34])?;
+            src.read_exact(&mut inbuf[..n * block_bytes])?;
             for i in 0..n {
-                compare_reblocked_block(&inbuf[i * 34..i * 34 + 34], &t.name)?;
+                compare_reblocked_block(
+                    &inbuf[i * block_bytes..(i + 1) * block_bytes],
+                    t.ty,
+                    &t.name,
+                )?;
             }
             remaining -= n as u64;
-            done += (n * 34) as u64;
+            done += (n * block_bytes) as u64;
             emit(
                 cb,
                 Phase::Verifying,
@@ -629,18 +746,21 @@ fn verify_source_full(
     Ok(())
 }
 
-fn compare_reblocked_block(src: &[u8], tensor: &str) -> Result<(), ConvertError> {
-    let mut old = [0f32; 128];
-    decode_codes(src, 128, &mut old);
+fn compare_reblocked_block(src: &[u8], ty: u32, tensor: &str) -> Result<(), ConvertError> {
+    let mut old = [0f32; TERNARY_BLOCK_ELEMS];
+    decode_ternary_block(ty, src, &mut old);
+
+    let mut dst = [0u8; 36];
+    if ty == TY_PQ2_0 {
+        reblock_block(src, &mut dst);
+    } else {
+        reblock_ptq1_block(src, &mut dst);
+    }
 
     let mut first = [0f32; 64];
-    decode_codes(&src[0..18], 64, &mut first);
-
-    let mut second_block = [0u8; 18];
-    second_block[0..2].copy_from_slice(&src[0..2]);
-    second_block[2..18].copy_from_slice(&src[18..34]);
+    decode_codes(&dst[0..18], 64, &mut first);
     let mut second = [0f32; 64];
-    decode_codes(&second_block, 64, &mut second);
+    decode_codes(&dst[18..36], 64, &mut second);
 
     for j in 0..64 {
         if old[j].to_bits() != first[j].to_bits() {
@@ -691,22 +811,23 @@ fn verify_full(
         dst.seek(SeekFrom::Start(g_out.data_start + t_out.offset))?;
 
         let size_in = t_in.size.expect("checked earlier");
-        if t_in.ty == TY_PQ2_0 {
-            let blocks = size_in / 34;
+        if let Some(block_bytes) = source_block_bytes(t_in.ty) {
+            let blocks = size_in / block_bytes as u64;
             let mut remaining = blocks;
             let mut element_base: u64 = 0;
             while remaining > 0 {
                 let n = remaining.min(REBLOCK_CHUNK_BLOCKS as u64) as usize;
-                src.read_exact(&mut old_buf[..n * 34])?;
+                src.read_exact(&mut old_buf[..n * block_bytes])?;
                 dst.read_exact(&mut new_buf[..n * 36])?;
                 for b in 0..n {
                     compare_reblocked_pair(
-                        &old_buf[b * 34..b * 34 + 34],
-                        &new_buf[b * 36..b * 36 + 36],
+                        &old_buf[b * block_bytes..(b + 1) * block_bytes],
+                        &new_buf[b * 36..(b + 1) * 36],
+                        t_in.ty,
                         &t_in.name,
                         element_base,
                     )?;
-                    element_base += 128;
+                    element_base += TERNARY_BLOCK_ELEMS as u64;
                 }
                 remaining -= n as u64;
                 done += (n * 36) as u64;
@@ -760,11 +881,12 @@ fn verify_full(
 fn compare_reblocked_pair(
     old: &[u8],
     new: &[u8],
+    ty: u32,
     tensor: &str,
     element_base: u64,
 ) -> Result<(), ConvertError> {
-    let mut decoded_old = [0f32; 128];
-    decode_codes(old, 128, &mut decoded_old);
+    let mut decoded_old = [0f32; TERNARY_BLOCK_ELEMS];
+    decode_ternary_block(ty, old, &mut decoded_old);
 
     let mut decoded_first = [0f32; 64];
     decode_codes(&new[0..18], 64, &mut decoded_first);
@@ -807,6 +929,69 @@ mod tests {
         assert_eq!(&dst[2..18], &src[2..18]);
         assert_eq!(&dst[18..20], &src[0..2]);
         assert_eq!(&dst[20..36], &src[18..34]);
+    }
+
+    fn encode_ptq1_block(trits: &[i8; TERNARY_BLOCK_ELEMS], d_bits: [u8; 2]) -> [u8; PTQ1_BLOCK] {
+        let table = ptq1_trit_table();
+        let find = |vals: &[i8]| -> u8 {
+            (0..=255u8)
+                .find(|&b| {
+                    vals.iter()
+                        .enumerate()
+                        .all(|(n, &v)| table[n][b as usize] == v)
+                })
+                .expect("every 5-trit combination has a base-3 byte")
+        };
+
+        let mut out = [0u8; PTQ1_BLOCK];
+        for m in 0..16 {
+            out[m] = find(&[
+                trits[m],
+                trits[16 + m],
+                trits[32 + m],
+                trits[48 + m],
+                trits[64 + m],
+            ]);
+        }
+        for m in 0..8 {
+            out[16 + m] = find(&[
+                trits[80 + m],
+                trits[88 + m],
+                trits[96 + m],
+                trits[104 + m],
+                trits[112 + m],
+            ]);
+        }
+        for h in 0..2 {
+            out[24 + h] = find(&[
+                trits[120 + h],
+                trits[122 + h],
+                trits[124 + h],
+                trits[126 + h],
+            ]);
+        }
+        out[26..28].copy_from_slice(&d_bits);
+        out
+    }
+
+    #[test]
+    fn reblock_ptq1_preserves_trits() {
+        let mut trits = [0i8; TERNARY_BLOCK_ELEMS];
+        for (i, trit) in trits.iter_mut().enumerate() {
+            *trit = ((i * 7 + 1) % 3) as i8 - 1;
+        }
+        let src = encode_ptq1_block(&trits, 0x3c00u16.to_le_bytes());
+        let mut dst = [0u8; 36];
+        reblock_ptq1_block(&src, &mut dst);
+
+        let mut first = [0f32; 64];
+        decode_codes(&dst[0..18], 64, &mut first);
+        let mut second = [0f32; 64];
+        decode_codes(&dst[18..36], 64, &mut second);
+        for j in 0..64 {
+            assert_eq!(first[j].to_bits(), (trits[j] as f32).to_bits());
+            assert_eq!(second[j].to_bits(), (trits[64 + j] as f32).to_bits());
+        }
     }
 
     proptest! {

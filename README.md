@@ -2,7 +2,7 @@
 
 <p align="center"><img src="docs/assets/rustblock-wordmark.png" width="420" alt="RustBlock wordmark"></p>
 
-**The native Swiss Army knife for GGUF models.** Reblock Prism ternary files, convert floats, quantize, verify and download from Hugging Face or ModelScope — from one steel-and-blocks desktop app. No Python, Node.js or terminal knowledge required.
+**The native Swiss Army knife for GGUF models.** Reblock Prism ternary files, convert floats, compress to quantized formats, verify and download from Hugging Face or ModelScope — from one steel-and-blocks desktop app. No Python, Node.js or terminal knowledge required.
 
 RustBlock opens the source **read-only**, writes to a temporary file in the destination folder, verifies the result, and only then renames it into place. There is no telemetry and no upload of model data.
 
@@ -12,7 +12,7 @@ Conversion is **multicore and memory-bounded**: independent tensors run in paral
 
 | Target | What it produces | Lossless? | Best for |
 |---|---|---:|---|
-| **Reblock** | Prism `PQ2_0` → standard `Q2_0` | **Yes** | Prism Ternary Bonsai files that stock llama.cpp / LM Studio cannot load |
+| **Reblock** | Prism `PQ2_0`/`PTQ1_0` → standard `Q2_0` | **Yes** | Prism Ternary Bonsai files that stock llama.cpp / LM Studio cannot load |
 | **F32** | 32-bit float | Yes, from float sources | Maximum compatibility and precision; very large |
 | **F16** | 16-bit float | Yes, from F16 | The usual source for quantization; ~2 bytes per weight |
 | **BF16** | bfloat16 | Yes, from float sources | Runtimes/training setups that prefer bfloat16 |
@@ -35,6 +35,8 @@ Conversion is **multicore and memory-bounded**: independent tensors run in paral
 | **NVFP4** | NVIDIA 4-bit block float | No, lossy | Recent NVIDIA runtimes; experimental |
 | **Q1_0** | 1-bit | No, lossy | Extreme compression; experimental |
 
+**Conversion is not compression.** Reblock is a lossless conversion: it changes the block layout and preserves every ternary value. F32, F16 and BF16 are precision conversions: they change the numeric representation, and F16/BF16 can round an F32 source. The Q* and TQ* targets are compression: they choose new, lower-precision weights and are intentionally lossy. The GUI labels the selected target as lossless conversion, precision conversion or lossy compression, and the start button follows that verb.
+
 The K-quant targets use **llama.cpp-compatible mixed recipes**. `Q4_K_M` and `Q5_K_M` promote attention values and `ffn_down` on the first/last eighth and every third tensor, exactly like `llama-quantize`; `Q3_K_M` uses the early-layer bumps; `Q2_K` uses the GQA-aware value rule. Output and tied embeddings use `Q6_K`. The `_S` targets stay uniform like `llama-quantize`: only the output tensor (and a tied token embedding) moves to `Q6_K`, and `Q4_K_S` promotes the first four attention-value tensors to `Q5_K`. Norms, MoE routers, SSM/hybrid state tensors and other non-quantizable tensors keep their source type. This is a recipe engine, not an importance-matrix calibration. IQ formats can be read as sources, but writing them requires an importance matrix and is intentionally not offered.
 
 Ternary, MXFP4, NVFP4 and Q1_0 are **real native targets**, not placeholders: the output is a valid GGUF that the matching runtime can load. They are extremely lossy on a dense model. TQ1_0/TQ2_0 are meant for models trained or distilled for ternary weights; MXFP4/NVFP4 need a recent runtime; Q1_0 is a last-resort size experiment. Use `Full` verification when you want RustBlock to decode the output again and compare it.
@@ -46,9 +48,10 @@ Prism ML publishes Ternary Bonsai GGUFs in two layouts:
 | Format | Type id | Block | Bytes / block | Support |
 |---|---:|---:|---:|---|
 | `PQ2_0` | 142 | 128 elems | 34 | Prism fork only |
+| `PTQ1_0` | 143 | 128 elems | 28 | Prism fork only |
 | `Q2_0` | 42 | 64 elems | 18 | upstream llama.cpp / LM Studio |
 
-Both use the same 2-bit ternary codec. RustBlock splits each 128-value block into two 64-value blocks with the original scale: no dequantization and no requantization, so every represented value is **bit-identical**.
+Both Prism layouts store the same 128 ternary weights and one fp16 scale per block. `PQ2_0` keeps each trit in a 2-bit slot; `PTQ1_0` packs five trits into every byte in base 3 (1.75 bits per weight). RustBlock decodes either layout, splits each 128-value block into two 64-value blocks with the original scale, and writes them as standard `Q2_0`. Nothing is dequantized to float and nothing is requantized, so every represented value is **bit-identical**.
 
 ## GUI
 
@@ -56,21 +59,26 @@ Both use the same 2-bit ternary codec. RustBlock splits each 128-value block int
 
 ![RustBlock Discover view](docs/gui-discover.png)
 
-- **Convert** view: drag & drop one or many `.gguf` files, or browse with the native file picker.
-- Choose any of the 22 targets with hover descriptions. Every format is visible at once in a three-column grid — no collapsed “More formats” drawer. Float, legacy block, uniform and mixed K-quant, FP4 and 1-bit are grouped in the normal grid; **TQ1_0/TQ2_0 have their own ternary section** with a separate warning because ternary is a different use case, not a normal requant.
+- **Convert** view: drag & drop one or many `.gguf` files, or browse with the native file picker. The right rail keeps the default format, destination, verification and the **Tools → Apply LoRA** action together.
+- Choose any of the 22 targets with delayed hover descriptions. Every format is visible at once in a three-column grid — no collapsed “More formats” drawer. Hover a format for about half a second to see what it produces and whether it is a lossless conversion, a precision conversion or lossy compression. Float, legacy block, uniform and mixed K-quant, FP4 and 1-bit are grouped in the normal grid; **TQ1_0/TQ2_0 have their own ternary section** with a separate warning because ternary is a different use case, not a normal requant.
+- **Each file keeps its own target.** The DEFAULT FORMAT applies to newly added files; the picker on every queue card changes only that file. Changing the default later does not overwrite a manual choice, and a mixed selection uses **Start batch** instead of claiming one operation.
+- **Prism ternary cards have no target menu.** A `PQ2_0`/`PTQ1_0` source always reblocks to `Q2_0`; the card shows a blinking **Q2_0** badge instead of a dropdown, so the lossless target cannot be changed by mistake.
 - Compact queue with live speed/ETA, per-file progress, **stop after the current file** and per-file removal.
-- **Fit at a glance.** Each queued file shows a green/yellow/red RAM/VRAM verdict at 4096 tokens; hover for weights, KV cache and overhead. **Suggest a format** runs the budget planner on the largest queued model and keeps lossless Reblock for PQ2_0.
+- **Fit at a glance.** Each queued file shows a green/yellow/red RAM/VRAM verdict at 4096 tokens; hover for weights, KV cache and overhead. **Suggest a format** runs the budget planner on the largest queued model and keeps lossless Reblock for PQ2_0/PTQ1_0.
 - Output next to each input or in a custom folder, with overwrite protection and duplicate-path checks.
 - Choose `Off`, `Structure` or `Full` verification per batch; `Structure` is the default. The CLI exposes the same `--verify none|structure|full` levels for scripted checks.
 - **Discover** view: opens on the most downloaded GGUF repositories, then search Hugging Face, paste a full `huggingface.co/author/model` link, sort by downloads, likes or update time, and open a repository to see its downloadable GGUF files and sizes. A source switch adds **ModelScope**: it has no public search endpoint, so paste a `modelscope.cn/models/owner/name` link (or `owner/name`) and its files are listed through the official repository API. Every file row shows a fit verdict computed **before the download** from the published weight size plus 512 MiB of runtime overhead; the tooltip states that the KV cache is not included because it needs the model header.
-- **Download list.** Every request enters a queue in the Discover rail; one transfer runs at a time so browsing stays responsive. Each card shows byte counts, percentage, smoothed speed, the source and repository, with Cancel, Dismiss and Clear finished. A finished file can be added to Convert, opened, inspected or deployed; automatic queueing can be turned off in Settings. Downloads are resumable `.part` files, and **Clean partials** removes interrupted ones.
-- Files whose names indicate an existing quantization (`Q4_K_M`, `Q8_0`, `IQ…`, `TQ…`, `MXFP4`, …) are marked **already quantized** before download. After conversion starts, the tensor types are checked as well. Converting a quantized model to another quantized format requires a confirmation, because it compounds the loss; a virgin F16/BF16 release is the better source.
-- **Supported standalone GGUF models can be downloaded.** Non-GGUF files are hidden; importance matrices, adapters, split shards and PTQ1_0 containers are rejected. Vision projectors can be downloaded next to their model but never enter the conversion queue. The download function repeats the check before the network request, then re-opens the finished file, verifies its tensor types and deletes it if the native engine cannot decode it. Files already present are shown as cached and can be added to the queue with one click.
+- **Download list.** Every request enters a queue in the Discover rail; one transfer runs at a time so browsing stays responsive. Each card shows byte counts, percentage, smoothed speed, the source and repository, with **Pause/Resume**, Cancel, Dismiss and Clear finished. Pausing holds the range workers in place, so resuming continues from the same bytes instead of restarting the file. A finished file can be added to Convert, opened, inspected or deployed; automatic queueing can be turned off in Settings. Downloads are resumable `.part` files, and **Clean partials** removes interrupted ones.
+- **No duplicate clicks.** While a file is queued, downloading or paused, its Discover row replaces **Get** with **Already downloading** (and LoRA adapters use **Get LoRA**). The request is also guarded in the app, so a second click cannot enqueue the same file twice.
+- Files whose names indicate an existing quantization (`Q4_K_M`, `Q8_0`, `IQ…`, `TQ…`, `MXFP4`, …) are marked **already quantized** before download. They remain downloadable: the warning only explains that compressing them again compounds the loss. After conversion starts, the tensor types are checked as well; converting a quantized model to another quantized format requires a confirmation, because it compounds the loss.
+- **Supported GGUF models and LoRA adapters can be downloaded.** Non-GGUF files are hidden; importance matrices and split shards are rejected. GGUF LoRA adapters are recognised by `general.type=adapter` and `adapter.type=lora` and offer **Apply LoRA** instead of entering the conversion queue. Vision projectors can be downloaded next to their model but never enter the conversion queue. The download function repeats the check before the network request, then re-opens the finished file. A malformed container is removed; a valid GGUF whose tensor types this build cannot convert is **kept with a warning**, because another runtime may still load it. Files already present are shown as cached and can be added to the queue with one click.
+- **LoRA adapters.** Open **Tools → Apply LoRA** in the right rail of Convert, choose a GGUF adapter, a PEFT folder or a PEFT `.safetensors` file, select its base model and an output path, then merge with `llama-export-lora`. RustBlock checks both files first: the base must not be an adapter, the adapter must carry LoRA metadata, and the architectures must match. PEFT adapters are converted natively to a temporary GGUF adapter using `adapter_config.json` and the base model's tensor names and shapes; no Python, PEFT install or `convert_lora_to_gguf.py` is needed. DoRA, rsLoRA, rank/alpha patterns, `modules_to_save` and trained biases are rejected rather than merged incorrectly. The base and adapter stay read-only; the merged file is a new F16 GGUF (llama.cpp's export format), which can be quantized afterwards. Scale 1.0 applies the adapter at its trained strength. Install llama.cpp or set `LLAMA_EXPORT_LORA`.
+- **Startup splash.** The animated mark from `site/assets/Loading screen.gif` plays over a translucent wordmark while settings, the queue and hardware detection initialize. The bundled MP3 loops during this screen and stops when loading finishes; it can be disabled from **Settings → Startup**. Hardware detection runs off the UI thread; RAM comes from `GlobalMemoryStatusEx` on Windows instead of a PowerShell child, and every external tool is launched with `CREATE_NO_WINDOW`, so startup does not flash console windows. The workspace opens after the minimum display time even if an update check is still running in the background.
 - **Built with iced 0.14** (Elm architecture, no retained widget tree): state, messages and effects are separate from rendering, and the view is a pure function of the state.
 - **Frameless custom chrome.** The supplied wordmark image is the only branding in the title bar — no text lockup and no second logo. Minimize, maximize/restore and close are canvas-drawn controls inside the app; the maximize icon switches to a restore icon, closing while a job is running asks for confirmation, and the window can be dragged from the wordmark and resized from its eight-pixel edges and corners. Double-click the wordmark to maximize. A faint wordmark remains as the content backdrop.
-- **Settings.** Persisted in `%APPDATA%\RustBlock\settings.json`: conversion confirmation and automatic queueing of finished downloads, download folder, model source, Hugging Face endpoint (use `https://hf-mirror.com` when the Hub is blocked), and the LM Studio, Jan and Prism/llama.cpp model folders. Reset defaults is one click away.
+- **Settings.** Persisted in `%APPDATA%\RustBlock\settings.json`: conversion confirmation, automatic queueing of finished downloads, the looped **Startup sound**, download folder, model source, Hugging Face endpoint (use `https://hf-mirror.com` when the Hub is blocked), the LM Studio, Jan and Prism/llama.cpp model folders, and the Inspector's recent models. Reset defaults is one click away.
 - **Test in a runtime.** Any finished model can be registered in **Ollama** through a generated Modelfile and `ollama create`, or copied into the **LM Studio**, **Jan** or **Prism/llama.cpp** model folder; Jan also receives a `model.yml`. The dialog shows whether each target is actually available, copies run on a worker with progress and can be cancelled.
-- **Inspector.** Open a local `.gguf` with the native picker or paste its path. It shows header facts, metadata, the tensor type histogram with byte sizes and a memory estimate; a failed read explains why instead of leaving the tab blank.
+- **Inspector.** Open a local `.gguf` with the native picker or paste its path. It shows header facts, metadata, the tensor type histogram with byte sizes and a memory estimate; a failed read explains why instead of leaving the tab blank. Back and Forward walk the models opened in this session, and **RECENT MODELS** keeps the last eight inspected files (persisted in settings) for one-click switching.
 - The interface is deliberately minimal: dark graphite, neutral steel and square controls, with one action per view. The log panel is collapsed by default and opens with `Ctrl+L` or the Log button; it keeps the last 500 entries.
 
 Network access is used **only** when you search or download from a model source. Local conversion works offline.
@@ -193,20 +201,27 @@ rustblock inspect model.gguf
 Verify without writing anything:
 
 ```bash
-rustblock verify model.gguf            # full PQ2_0 check when applicable
+rustblock verify model.gguf            # full PQ2_0/PTQ1_0 check when applicable
 rustblock verify model.gguf --quick    # structure only
 ```
 
 Convert with the lossless default:
 
 ```bash
-rustblock convert model-PQ2_0.gguf model-Q2_0.gguf
+rustblock convert model-PTQ1_0.gguf model-Q2_0.gguf
 ```
 
 Convert to another target:
 
 ```bash
 rustblock convert model-F16.gguf model-Q4_K_M.gguf --to q4_k_m --verify structure
+```
+
+Merge a GGUF or PEFT LoRA adapter into its base model (needs `llama-export-lora`):
+
+```bash
+rustblock lora base.gguf adapter.gguf base-lora.gguf --scale 1.0
+rustblock lora base.gguf path/to/peft-adapter/ base-lora.gguf --scale 1.0
 ```
 
 `--to` accepts:
@@ -239,7 +254,7 @@ Other options:
 --json              machine-readable output
 ```
 
-`reblock` is the default so existing scripts keep working. It is only valid for PQ2_0 sources; other targets work from any GGUF whose tensor types the native codec supports.
+`reblock` is the default so existing scripts keep working. It is valid for PQ2_0 and PTQ1_0 sources; other targets work from any GGUF whose tensor types the native codec supports.
 
 Choose a target for a memory budget, or record/compare KL divergence with `llama-perplexity`:
 
@@ -298,10 +313,11 @@ Events are `start`, `progress`, `done`, `error` and, for a batch, `summary`; eac
 
 ## Supported sources and limits
 
-- GGUF **v3** files with `F32`, `F16`, `BF16`, `Q4_0`, `Q5_0`, `Q8_0`, K-quants, `Q2_0` and Prism `PQ2_0` tensors.
-- `PTQ1_0` is rejected: it has no lossless upstream equivalent, and silent requantization would be misleading.
-- Unknown tensor types are rejected rather than guessed.
+- GGUF **v3** files with `F32`, `F16`, `BF16`, `Q4_0`, `Q5_0`, `Q8_0`, K-quants, `Q2_0` and Prism `PQ2_0`/`PTQ1_0` tensors.
+- Prism `PTQ1_0` is converted losslessly to `Q2_0`; other ternary targets still require a float source, because changing the ternary layout is not the same as requantizing it.
+- Unknown tensor types are refused during conversion rather than guessed, but a downloaded model is not deleted just because this build cannot convert it.
 - **Native safetensors → GGUF covers LLaMA, Mistral, Mixtral, Qwen2 and Qwen3 dense/MoE checkpoints with BPE or SentencePiece tokenizers, including direct FP8/AWQ sources.** It does not cover every Hugging Face architecture or every quantized layout; unsupported cases fail explicitly or use the Python bridge.
+- LoRA merging supports **one adapter per run** (GGUF, PEFT directory or PEFT `.safetensors`) and requires the external `llama-export-lora` from llama.cpp. PEFT conversion is native and uses the base GGUF to validate every tensor name and shape; Python is not involved. DoRA, rsLoRA, rank/alpha patterns, `modules_to_save`, trained biases and non-linear targets are rejected explicitly. Quantized LoRA adapters are rejected by llama.cpp; keep adapters F16/F32.
 - Quantization is inherently lossy. `Full` verification catches structural errors and gross numerical damage; it is not a mathematical proof of model quality.
 - The GUI runs one conversion batch and one download transfer at a time. A stop request takes effect after the current file.
 - Converted `Q2_0` reblocks need llama.cpp **b11555+** or LM Studio **2.56+**. Other targets need a runtime that supports the chosen GGUF type.
@@ -342,7 +358,7 @@ RUSTBLOCK_LLAMA_QUANTIZE=/path/to/llama-quantize \
 
 It quantizes a synthetic F16 GGUF with representative tensor names and compares the per-tensor type map with llama.cpp. Without the variable it reports a skip; the pinned reference build is not bundled.
 
-Coverage includes lossless PQ2_0 reblocking, exact F16 conversion, all target conversions, the Q2_K/Q3_K_M/Q4_K_M/Q5_K_M recipes, regex and file overrides, MoE/SSM protection, tied embeddings, shape fallback, requantization opt-in, mixed-preset end-to-end metadata, pure ternary output, parallel large-tensor conversion, alignment preservation, source immutability on error, dry-run, overwrite protection, download gating/validation, local HTTP range/hash tests, projector handling, cache quota trimming, budget fallback (including no-hardware and no-fit cases), exact split/merge SHA-256, sliding/MLA/SSM fit estimation, fit-badge classification, Jinja compilation/metadata validation, chat-template rendering with a JSON context, JSON-lines batch download events, native dense/MoE safetensors-to-GGUF conversion, SentencePiece vocabularies, E4M3FN boundary values, native AWQ/FP8 dequantization, border keying of the supplied wordmark, and WCAG AA contrast for the GUI palette.
+Coverage includes lossless PQ2_0/PTQ1_0 reblocking, exact F16 conversion, all target conversions, the Q2_K/Q3_K_M/Q4_K_M/Q5_K_M recipes, regex and file overrides, MoE/SSM protection, tied embeddings, shape fallback, requantization opt-in, mixed-preset end-to-end metadata, pure ternary output, parallel large-tensor conversion, alignment preservation, source immutability on error, dry-run, overwrite protection, download gating/validation, local HTTP range/hash tests, projector handling, cache quota trimming, budget fallback (including no-hardware and no-fit cases), exact split/merge SHA-256, sliding/MLA/SSM fit estimation, fit-badge classification, Jinja compilation/metadata validation, chat-template rendering with a JSON context, JSON-lines batch download events, native dense/MoE safetensors-to-GGUF conversion, SentencePiece vocabularies, E4M3FN boundary values, native AWQ/FP8 dequantization, border keying of the supplied wordmark, and WCAG AA contrast for the GUI palette.
 
 ## Roadmap
 

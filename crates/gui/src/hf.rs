@@ -11,10 +11,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
-use std::sync::{Mutex, OnceLock, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::Instant;
 
-use crate::model::Source;
+use crate::model::{looks_lora_name, Source};
 
 const DEFAULT_BASE: &str = "https://huggingface.co";
 const MODELSCOPE: &str = "https://modelscope.cn";
@@ -218,8 +218,9 @@ mod tests {
         assert!(is_projector("mmproj-model-f16.gguf"));
         assert!(is_projector("nested/projector-vision.gguf"));
         assert!(!is_projector("model-Q4_K_M.gguf"));
-        assert!(file_support("model-lora.gguf").is_err());
-        assert!(file_support("model-PTQ1_0.gguf").is_err());
+        assert!(file_support("model-lora.gguf").is_ok());
+        assert!(file_support("adapter_model.gguf").is_ok());
+        assert!(file_support("model-PTQ1_0.gguf").is_ok());
         assert!(file_support("model-00001-of-00003.gguf").is_err());
         assert!(file_support("proof-of-concept.gguf").is_ok());
     }
@@ -267,6 +268,65 @@ mod tests {
         std::fs::write(&file, b"not a gguf").unwrap();
         assert!(validate_download(&file).is_err());
     }
+
+    fn tiny_gguf(path: &Path, ty: u32, elements: u64, data: &[u8]) {
+        fn u32le(buf: &mut Vec<u8>, value: u32) {
+            buf.extend_from_slice(&value.to_le_bytes());
+        }
+        fn u64le(buf: &mut Vec<u8>, value: u64) {
+            buf.extend_from_slice(&value.to_le_bytes());
+        }
+        fn string(buf: &mut Vec<u8>, value: &str) {
+            u64le(buf, value.len() as u64);
+            buf.extend_from_slice(value.as_bytes());
+        }
+
+        let mut header = b"GGUF".to_vec();
+        u32le(&mut header, 3);
+        u64le(&mut header, 1);
+        u64le(&mut header, 1);
+        string(&mut header, "general.alignment");
+        u32le(&mut header, 4);
+        u32le(&mut header, 32);
+        string(&mut header, "w");
+        u32le(&mut header, 1);
+        u64le(&mut header, elements);
+        u32le(&mut header, ty);
+        u64le(&mut header, 0);
+        while !header.len().is_multiple_of(32) {
+            header.push(0);
+        }
+        header.extend_from_slice(data);
+        std::fs::write(path, header).unwrap();
+    }
+
+    #[test]
+    fn valid_gguf_with_unknown_tensors_is_kept_with_a_warning() {
+        let dir = tempfile::tempdir().unwrap();
+        let unknown = dir.path().join("already-quantized.gguf");
+        tiny_gguf(&unknown, 999, 4, &[0u8; 4]);
+        let check = validate_download(&unknown).unwrap();
+        let warning = check.warning.expect("warning");
+        assert!(warning.contains("cannot convert"), "{warning}");
+        assert!(!check.ternary);
+        assert!(unknown.exists());
+
+        let f32 = dir.path().join("plain.gguf");
+        tiny_gguf(&f32, 0, 4, &[0u8; 16]);
+        let check = validate_download(&f32).unwrap();
+        assert!(check.warning.is_none());
+        assert!(!check.ternary);
+    }
+
+    #[test]
+    fn prism_ternary_download_has_no_requantization_warning() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("model-PTQ1_0.gguf");
+        tiny_gguf(&file, rustblock_core::TY_PTQ1_0, 128, &[0u8; 28]);
+        let check = validate_download(&file).unwrap();
+        assert!(check.warning.is_none());
+        assert!(check.ternary);
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -304,6 +364,9 @@ pub struct HfFile {
     /// A vision projector can be downloaded explicitly next to its model, but
     /// it must never enter the conversion queue as a standalone model.
     pub projector: bool,
+    /// A GGUF LoRA adapter can be downloaded, but it is applied to a base
+    /// model instead of entering the conversion queue as a standalone model.
+    pub lora: bool,
 }
 
 pub fn is_projector(path: &str) -> bool {
@@ -328,12 +391,6 @@ pub fn file_support(path: &str) -> Result<(), &'static str> {
     }
     if is_projector(name) {
         return Err("vision projector, not a standalone model");
-    }
-    if name.contains("lora") || name.contains("adapter") {
-        return Err("adapter, not a standalone model");
-    }
-    if name.contains("ptq1") {
-        return Err("PTQ1_0 is not convertible by RustBlock");
     }
     if is_split_shard(name) {
         return Err("split shard, not a standalone model");
@@ -384,6 +441,11 @@ pub enum HfEvent {
         file: String,
         path: PathBuf,
         projector: bool,
+        /// A valid GGUF that this build cannot convert is still kept, with a
+        /// warning instead of a failed download.
+        warning: Option<String>,
+        /// True for a Prism ternary layout that has a lossless Q2_0 reblock.
+        ternary: bool,
     },
     DownloadFailed {
         repo: String,
@@ -581,6 +643,7 @@ pub fn list_files_ms(repo: &str) -> Result<Vec<HfFile>, String> {
             sha256,
             supported: support.is_ok(),
             projector,
+            lora: looks_lora_name(path),
         });
     }
     if out.is_empty() {
@@ -672,6 +735,7 @@ pub fn list_files(repo: &str, revision: &str) -> Result<Vec<HfFile>, String> {
             sha256,
             supported: support.is_ok(),
             projector,
+            lora: looks_lora_name(path),
         });
     }
     // Keep usable models first; unsupported artifacts remain visible with a
@@ -680,26 +744,56 @@ pub fn list_files(repo: &str, revision: &str) -> Result<Vec<HfFile>, String> {
     Ok(out)
 }
 
-/// Re-open the completed file before announcing it. A `.gguf` name is not a
-/// promise that the container is usable: reject malformed files, PTQ1_0 and
-/// tensor types the native engine cannot decode, and remove them from disk.
-fn validate_download(path: &Path) -> Result<(), String> {
+struct DownloadCheck {
+    warning: Option<String>,
+    ternary: bool,
+}
+
+/// Re-open the completed file before announcing it. A malformed container is
+/// still a failed download, but a valid GGUF is never deleted just because this
+/// build cannot convert its tensor types: already-quantized models remain
+/// usable in other runtimes, so the UI gets a warning instead.
+fn validate_download(path: &Path) -> Result<DownloadCheck, String> {
     let g = rustblock_core::Gguf::open(path)
         .map_err(|e| format!("downloaded file is not a readable GGUF: {e}"))?;
-    if g.has_ptq1() {
-        return Err("downloaded file contains PTQ1_0, which RustBlock cannot convert".to_string());
-    }
-    if let Some(tensor) = g
+    let ternary = g.ternary_count() > 0;
+    let mut unsupported: Vec<String> = g
         .tensors
         .iter()
-        .find(|tensor| !rustblock_core::source_supported(tensor.ty))
-    {
-        return Err(format!(
-            "downloaded file contains tensor type {} ('{}'), which this build cannot decode",
-            tensor.ty, tensor.name
-        ));
+        .filter(|tensor| {
+            tensor.ty != rustblock_core::TY_PTQ1_0
+                && tensor.ty != rustblock_core::TY_PQ2_0
+                && !rustblock_core::source_supported(tensor.ty)
+        })
+        .map(|tensor| format!("{} ({})", rustblock_core::type_name(tensor.ty), tensor.name))
+        .collect();
+    unsupported.sort();
+    unsupported.dedup();
+    if unsupported.is_empty() {
+        return Ok(DownloadCheck {
+            warning: None,
+            ternary,
+        });
     }
-    Ok(())
+    let shown = unsupported
+        .iter()
+        .take(3)
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(", ");
+    let more = unsupported.len().saturating_sub(3);
+    Ok(DownloadCheck {
+        warning: Some(format!(
+            "Downloaded, but this build cannot convert {}{}. The file is kept for runtimes that support it; inspect it before queueing.",
+            shown,
+            if more > 0 {
+                format!(" and {more} more")
+            } else {
+                String::new()
+            }
+        )),
+        ternary,
+    })
 }
 
 /// Download through the core's parallel/resumable transfer engine. The GUI
@@ -724,6 +818,7 @@ pub fn download_parallel(
         expected_sha256,
         true,
         cancel,
+        None,
         tx,
         false,
         Source::HuggingFace,
@@ -751,6 +846,7 @@ pub fn download_projector(
         expected_sha256,
         true,
         cancel,
+        None,
         tx,
         true,
         Source::HuggingFace,
@@ -769,6 +865,7 @@ pub fn download_from(
     expected_sha256: Option<&str>,
     verify: bool,
     cancel: &AtomicBool,
+    pause: Option<Arc<AtomicBool>>,
     tx: &Sender<HfEvent>,
 ) -> Result<PathBuf, String> {
     let projector = is_projector(file);
@@ -784,6 +881,7 @@ pub fn download_from(
         expected_sha256,
         verify,
         cancel,
+        pause,
         tx,
         projector,
         source,
@@ -800,6 +898,7 @@ fn download_artifact(
     expected_sha256: Option<&str>,
     verify: bool,
     cancel: &AtomicBool,
+    pause: Option<Arc<AtomicBool>>,
     tx: &Sender<HfEvent>,
     projector: bool,
     source: Source,
@@ -833,6 +932,7 @@ fn download_artifact(
             None
         },
         compute_sha256: verify,
+        pause,
     };
     let started = AtomicBool::new(false);
     let meter = Mutex::new((Instant::now(), 0u64));
@@ -879,17 +979,22 @@ fn download_artifact(
             message
         }
     })?;
-    if let Err(error) = validate_download(&final_path) {
-        if !existed {
-            let _ = fs::remove_file(&final_path);
+    let check = match validate_download(&final_path) {
+        Ok(check) => check,
+        Err(error) => {
+            if !existed {
+                let _ = fs::remove_file(&final_path);
+            }
+            return Err(error);
         }
-        return Err(error);
-    }
+    };
     let _ = tx.send(HfEvent::Downloaded {
         repo: repo.to_string(),
         file: file.to_string(),
         path: report.path.clone(),
         projector,
+        warning: check.warning,
+        ternary: check.ternary,
     });
     Ok(report.path)
 }

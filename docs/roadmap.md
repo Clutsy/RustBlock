@@ -1,9 +1,22 @@
 # RustBlock — Roadmap phases 2–8
 
-**Baseline:** 8 November 2026 → updated **22 November 2026**
+**Baseline:** 8 November 2026 → updated **8 December 2026**
 **Phase 1:** complete
 **Phase 8:** implementation complete for its declared scope; a full tensor-by-tensor AWQ comparison is still open
 **Phases 2–7 and 5.2–5.4:** partly implemented; the parts present in the code are marked partial until external acceptance evidence exists.
+
+**8 December 2026 — per-file targets, format help and LoRA.**
+
+- **Per-file target.** The queue card now has its own target picker. The sidebar format is a default for new files; a manual picker choice is marked `custom_target` and survives later default changes. A mixed selection uses `Start batch`, while a uniform F32/F16/BF16 selection says `Start conversion` (not compression).
+- **Pausable downloads.** A queue card can pause a running transfer and resume it later. The core downloader polls a cooperative flag in its range, single-stream and verification loops, so a paused worker keeps its sockets and partial state instead of cancelling and restarting the file. Paused cards expose Resume and Cancel; Get cannot enqueue a duplicate.
+- **Ternary lock and blinking target.** `PQ2_0`/`PTQ1_0` jobs always use Reblock. Their queue card shows a blinking `Q2_0` badge in place of the target dropdown, and the target is also forced when files are added or the default format changes.
+- **Startup audio.** The bundled `Steel Audio.mp3` plays on a loop through Windows MCI while the splash screen is visible and stops when loading finishes. **Settings → Startup sound** persists the choice and can stop or restart the clip immediately during the splash.
+- **Delayed format help.** Every target button opens a tooltip after 450 ms with the target name, its operation (lossless conversion, precision conversion or lossy compression) and its description, so the distinction is visible before choosing.
+- **GGUF LoRA adapters.** Downloaded files are detected from `general.type=adapter` and `adapter.type=lora`; they are not queued as standalone models. **Apply LoRA** lives in the right-rail Tools section of Convert, validates the base and adapter, checks the architecture and calls `llama-export-lora` (PATH or `LLAMA_EXPORT_LORA`) to write a new merged GGUF. The CLI exposes `rustblock lora`.
+- **Native PEFT LoRA conversion.** PEFT directories and `.safetensors` files are converted to a temporary GGUF adapter in Rust, using `adapter_config.json` for alpha/rank and the base GGUF for tensor names, architecture and shape validation. The common `model.layers.*` layout (attention, dense MLP, router and shared experts) is mapped; no Python, PEFT or `convert_lora_to_gguf.py` is required. DoRA, rsLoRA, rank/alpha patterns, `modules_to_save`, trained biases and unsupported targets fail explicitly. Quantized adapters are still rejected by llama.cpp.
+- **Startup splash.** `site/assets/Loading screen.gif` is embedded and decoded frame by frame over the wordmark watermark while the workspace initializes. Hardware detection moved to a worker thread and Windows RAM detection now calls `GlobalMemoryStatusEx` instead of spawning PowerShell; external tools use `CREATE_NO_WINDOW`, so no console window flashes during startup or conversion. The splash has a minimum display time and does not wait indefinitely for a network update check.
+- **Inspector history.** The Inspector keeps a Back/Forward stack for the models opened in the session and a persisted **RECENT MODELS** strip (last eight files) in `%APPDATA%\RustBlock\settings.json`. Opening a model from the picker, a path, a drop, a finished job or a download records it in both places.
+- **Checks (8 December 2026):** `cargo test --workspace` passes (core lib 48, advanced 12, end_to_end 8, transcode 16, GUI 32; parity ignored), `cargo fmt --all -- --check` and `cargo clippy --workspace --all-targets -- -D warnings` pass. A real TinyLlama BF16 PEFT adapter (44 pairs, 88 tensors, alpha 16, rank 8) converts to a valid GGUF adapter against a synthetic matching base. Real merge execution remains untested because no `llama-export-lora` binary is available locally; metadata detection, PEFT conversion and validation are covered by synthetic GGUF tests. The native GUI was compiled and its view constructors tested; the splash animation and startup audio were not visually or audibly inspected in a running window.
 
 **22 November 2026 — desktop GUI update.** The iced 0.14 GUI gained a download queue, persistent settings, additional model sources, a runtime deploy dialog and a rewritten window chrome:
 
@@ -363,7 +376,7 @@ For these gates the code must preserve several properties, and every new change 
 
 ### Already present
 
-- Format descriptions in the GUI and tooltips/previews for choices.
+- Format descriptions in the GUI and delayed tooltips on every target (450 ms), plus the per-file target picker.
 - “?” popovers on output format, destination and verification with an explanation and recommended behaviour.
 - Requantization warning modal explaining the degradation.
 - Error messages for unsupported files.
@@ -474,7 +487,7 @@ A phase is complete only when:
 
 - Real fixtures must be documented with provenance, license and hash; model files must not be committed.
 - Hugging Face tokens stay in environment variables and are never written to logs or reports.
-- External tools (`llama-imatrix`, `llama-perplexity`, `llama-cli`, `llama-server`, Python) are optional and detected, not downloaded automatically.
+- External tools (`llama-imatrix`, `llama-perplexity`, `llama-cli`, `llama-server`, `llama-export-lora`, Python) are optional and detected, not downloaded automatically.
 - No phase may require access to undocumented credentials or services.
 
 ## 11. Priorities and recommendation

@@ -2,8 +2,7 @@
 //!
 //! A type is identified by the numeric id stored in GGUF tensor-info records.
 //! `block` is the number of elements per block; `bytes` is the on-disk size of
-//! one block. Types marked `None` are recognized by name but cannot be sized
-//! (Prism PTQ1_0) or are unknown to this tool.
+//! one block. Types marked `None` are unknown to this tool.
 
 pub const TY_Q1_0: u32 = 41;
 pub const TY_Q2_0: u32 = 42;
@@ -63,6 +62,7 @@ pub fn type_info(ty: u32) -> Option<TypeInfo> {
         41 => ("Q1_0", 128, 18),
         42 => ("Q2_0", 64, 18),
         142 => ("PQ2_0", 128, 34),
+        143 => ("PTQ1_0", 128, 28),
         _ => return None,
     };
     Some(T { name, block, bytes })
@@ -93,8 +93,9 @@ mod tests {
     }
 
     #[test]
-    fn ptq1_has_no_layout() {
-        assert!(type_info(TY_PTQ1_0).is_none());
+    fn ptq1_is_28_bytes_per_128() {
+        let t = type_info(TY_PTQ1_0).unwrap();
+        assert_eq!((t.block, t.bytes), (128, 28));
         assert_eq!(type_name(TY_PTQ1_0), "PTQ1_0");
     }
 }

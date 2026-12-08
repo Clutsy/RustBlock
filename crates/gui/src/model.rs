@@ -17,6 +17,7 @@ pub enum FileKind {
     Quantized,
     Mixed,
     Ptq1,
+    Lora,
     Other,
     Invalid,
 }
@@ -32,6 +33,12 @@ pub struct Analysis {
     pub types: Vec<(u32, usize)>,
     pub supported: bool,
     pub kind: FileKind,
+    /// True when the GGUF declares itself a LoRA adapter and must be applied
+    /// to a base model rather than converted as a standalone model.
+    pub lora: bool,
+    /// True for any `general.type=adapter` GGUF, including adapters that are
+    /// not LoRA and therefore cannot be merged here.
+    pub adapter: bool,
     pub fit: Option<FitEstimate>,
     pub error: Option<String>,
 }
@@ -48,24 +55,31 @@ impl Analysis {
             types: Vec::new(),
             supported: false,
             kind: FileKind::Invalid,
+            lora: false,
+            adapter: false,
             fit: None,
             error: Some(error),
         }
     }
 
     pub fn can_target(&self, target: Target) -> bool {
-        if self.error.is_some() || self.ptq1 > 0 || !self.supported {
+        if self.error.is_some() || self.adapter {
             return false;
         }
         if target == Target::Reblock {
-            self.pq2 > 0
+            self.pq2 + self.ptq1 > 0
         } else {
-            true
+            self.ptq1 == 0 && self.supported
         }
     }
 
+    /// Prism `PQ2_0`/`PTQ1_0` sources always use the lossless Reblock target.
+    pub fn is_prism_ternary(&self) -> bool {
+        self.pq2 > 0 || self.ptq1 > 0
+    }
+
     pub fn default_target(&self) -> Target {
-        if self.pq2 > 0 {
+        if self.pq2 > 0 || self.ptq1 > 0 {
             Target::Reblock
         } else if matches!(self.kind, FileKind::Float) {
             Target::Q4KM
@@ -92,13 +106,17 @@ impl Analysis {
     }
 
     pub fn kind_label(&self) -> &'static str {
+        if self.adapter && !self.lora {
+            return "GGUF adapter (not LoRA)";
+        }
         match self.kind {
             FileKind::Pq2 => "PQ2_0 ternary",
             FileKind::Q2 => "Q2_0 ternary",
             FileKind::Float => "float GGUF",
             FileKind::Quantized => "quantized GGUF",
             FileKind::Mixed => "mixed GGUF",
-            FileKind::Ptq1 => "PTQ1_0 (unsupported)",
+            FileKind::Ptq1 => "PTQ1_0 ternary",
+            FileKind::Lora => "LoRA adapter",
             FileKind::Other => "other GGUF",
             FileKind::Invalid => "invalid file",
         }
@@ -117,6 +135,24 @@ impl Analysis {
 /// Best-effort detection from a file name. Hugging Face exposes sibling names
 /// without downloading the tensors, so this is used for the pre-download
 /// warning; the actual tensor types are checked again after the file arrives.
+/// Prism ternary layouts have a lossless `Q2_0` reblock, so they must not be
+/// presented with the requantization warning shown for ordinary quantized
+/// GGUFs.
+pub fn looks_prism_ternary_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.contains("ptq1") || lower.contains("pq2")
+}
+
+/// LoRA adapters are usually published as `...-LoRA-...gguf` or
+/// `adapter_model.gguf`. This only decides whether a name should be offered
+/// for download; the GGUF metadata is checked after the file arrives.
+pub fn looks_lora_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|token| matches!(token, "lora" | "adapter"))
+}
+
 pub fn looks_quantized_name(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     lower
@@ -184,7 +220,11 @@ pub fn analyze(path: &Path, hardware: Hardware) -> Analysis {
         )
     });
 
-    let kind = if ptq1 > 0 {
+    let adapter = g.is_adapter();
+    let lora = g.is_lora_adapter();
+    let kind = if lora {
+        FileKind::Lora
+    } else if ptq1 > 0 {
         FileKind::Ptq1
     } else if pq2 > 0 {
         FileKind::Pq2
@@ -221,6 +261,8 @@ pub fn analyze(path: &Path, hardware: Hardware) -> Analysis {
         types,
         supported,
         kind,
+        lora,
+        adapter,
         fit,
         error: None,
     }
@@ -343,6 +385,9 @@ pub struct Job {
     pub analysis: Analysis,
     pub status: JobStatus,
     pub target: Target,
+    /// True when the target was chosen for this file. A later change to the
+    /// default format must not silently overwrite it.
+    pub custom_target: bool,
 }
 
 impl Job {
@@ -516,6 +561,7 @@ impl Source {
 pub enum DownloadState {
     Queued,
     Running,
+    Paused,
     Done,
     Failed,
     Cancelled,
@@ -543,12 +589,16 @@ pub struct Settings {
     pub verify_downloads: bool,
     /// Ask before converting an already quantized model again.
     pub confirm_requantize: bool,
+    /// Loop the bundled startup clip while the loading screen is visible.
+    pub startup_sound: bool,
     /// Hub endpoint; `https://hf-mirror.com` works as a drop-in mirror.
     pub hf_endpoint: String,
     /// Runtime model folders used by the deploy dialog.
     pub lmstudio_dir: PathBuf,
     pub jan_dir: PathBuf,
     pub prism_dir: PathBuf,
+    /// Most recently inspected models, newest first.
+    pub recent_inspected: Vec<PathBuf>,
 }
 
 impl Default for Settings {
@@ -563,6 +613,7 @@ impl Default for Settings {
             auto_add_downloads: true,
             verify_downloads: true,
             confirm_requantize: true,
+            startup_sound: true,
             hf_endpoint: "https://huggingface.co".to_string(),
             lmstudio_dir: home_dir()
                 .map(|home| home.join(".lmstudio").join("models"))
@@ -574,6 +625,7 @@ impl Default for Settings {
             prism_dir: home_dir()
                 .map(|home| home.join(".prism").join("models"))
                 .unwrap_or_else(|| PathBuf::from(".prism/models")),
+            recent_inspected: Vec::new(),
         }
     }
 }
@@ -644,6 +696,20 @@ impl Settings {
             .get("confirm_requantize")
             .and_then(|v| v.as_bool())
             .unwrap_or(settings.confirm_requantize);
+        settings.startup_sound = value
+            .get("startup_sound")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(settings.startup_sound);
+        if let Some(items) = value.get("recent_inspected").and_then(|v| v.as_array()) {
+            settings.recent_inspected = items
+                .iter()
+                .filter_map(|item| item.as_str())
+                .map(str::trim)
+                .filter(|item| !item.is_empty())
+                .map(PathBuf::from)
+                .take(8)
+                .collect();
+        }
         if let Some(endpoint) = value.get("hf_endpoint").and_then(|v| v.as_str()) {
             if endpoint.starts_with("http") {
                 settings.hf_endpoint = endpoint.trim_end_matches('/').to_string();
@@ -675,10 +741,16 @@ impl Settings {
             "auto_add_downloads": self.auto_add_downloads,
             "verify_downloads": self.verify_downloads,
             "confirm_requantize": self.confirm_requantize,
+            "startup_sound": self.startup_sound,
             "hf_endpoint": self.hf_endpoint,
             "lmstudio_dir": self.lmstudio_dir.display().to_string(),
             "jan_dir": self.jan_dir.display().to_string(),
             "prism_dir": self.prism_dir.display().to_string(),
+            "recent_inspected": self
+                .recent_inspected
+                .iter()
+                .map(|path| path.display().to_string())
+                .collect::<Vec<_>>(),
         });
         if let Ok(text) = serde_json::to_string_pretty(&value) {
             let dir = config_dir();
@@ -731,6 +803,8 @@ fn strip_quant_suffix(base: &str) -> &str {
         if upper.starts_with('Q')
             || upper.starts_with("IQ")
             || upper.starts_with("TQ")
+            || upper.starts_with("PQ2")
+            || upper.starts_with("PTQ1")
             || upper.starts_with("BF16")
             || upper.starts_with("F16")
             || upper.starts_with("F32")
@@ -756,6 +830,8 @@ pub fn output_path(input: &Path, target: Target, mode: &OutputMode) -> PathBuf {
     let new_name = if target == Target::Reblock {
         if let Some(pos) = find_ascii_case_insensitive(&file_name, "PQ2_0") {
             format!("{}Q2_0{}", &file_name[..pos], &file_name[pos + 5..])
+        } else if let Some(pos) = find_ascii_case_insensitive(&file_name, "PTQ1_0") {
+            format!("{}Q2_0{}", &file_name[..pos], &file_name[pos + 6..])
         } else {
             format!("{}-Q2_0.gguf", strip_quant_suffix(stem))
         }
@@ -857,7 +933,21 @@ pub fn shorten(text: &str, max_chars: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{clear_partial_files, looks_quantized_name};
+    use super::{
+        clear_partial_files, looks_lora_name, looks_prism_ternary_name, looks_quantized_name,
+        output_path, OutputMode,
+    };
+    use rustblock_core::Target;
+    use std::path::Path;
+
+    #[test]
+    fn reblock_output_replaces_both_prism_suffixes() {
+        let mode = OutputMode::NextToInput;
+        let pq2 = output_path(Path::new("model-PQ2_0.gguf"), Target::Reblock, &mode);
+        assert_eq!(pq2.file_name().unwrap(), "model-Q2_0.gguf");
+        let ptq1 = output_path(Path::new("model-PTQ1_0.gguf"), Target::Reblock, &mode);
+        assert_eq!(ptq1.file_name().unwrap(), "model-Q2_0.gguf");
+    }
 
     #[test]
     fn recognizes_quantized_file_names_without_flagging_qwen() {
@@ -865,8 +955,19 @@ mod tests {
         assert!(looks_quantized_name("Qwen3-8B-Q8_0.gguf"));
         assert!(looks_quantized_name("model-IQ3_XS.gguf"));
         assert!(looks_quantized_name("model-TQ2_0.gguf"));
+        assert!(looks_quantized_name("model-PTQ1_0.gguf"));
+        assert!(looks_prism_ternary_name("model-PTQ1_0.gguf"));
+        assert!(looks_prism_ternary_name("model-PQ2_0.gguf"));
+        assert!(!looks_prism_ternary_name("model-Q4_K_M.gguf"));
         assert!(!looks_quantized_name("Qwen3-8B-F16.gguf"));
         assert!(!looks_quantized_name("virgin-model.gguf"));
+    }
+
+    #[test]
+    fn recognizes_lora_adapter_file_names() {
+        assert!(looks_lora_name("model-LoRA-F16.gguf"));
+        assert!(looks_lora_name("adapter_model.gguf"));
+        assert!(!looks_lora_name("model-Q4_K_M.gguf"));
     }
 
     #[test]

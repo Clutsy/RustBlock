@@ -165,15 +165,7 @@ fn run_batch(items: Vec<WorkItem>, tx: Sender<Event>, cancel: Arc<AtomicBool>) {
 fn verify_item(item: &WorkItem, tx: &Sender<Event>) -> Result<VerifyOutcome, String> {
     let g = Gguf::open(&item.input).map_err(|e| e.to_string())?;
 
-    if g.has_ptq1() {
-        return Ok(VerifyOutcome {
-            tensors: g.tensors.len(),
-            kind: VerifyKind::Structure,
-            label: "PTQ1_0 is structurally readable but cannot be converted losslessly".to_string(),
-        });
-    }
-
-    if g.pq2_count() > 0 {
+    if g.ternary_count() > 0 {
         let dummy = item.input.with_extension("verify.gguf");
         let mut progress = |p: &Progress| send_progress(tx, item.id, p);
         let report = convert(
@@ -188,11 +180,11 @@ fn verify_item(item: &WorkItem, tx: &Sender<Event>) -> Result<VerifyOutcome, Str
         )
         .map_err(|e| e.to_string())?;
         return Ok(VerifyOutcome {
-            tensors: report.tensors_pq2,
+            tensors: report.tensors_ternary,
             kind: VerifyKind::Exact,
             label: format!(
-                "Lossless reblock verified for {} PQ2_0 tensors",
-                report.tensors_pq2
+                "Lossless reblock verified for {} ternary tensors",
+                report.tensors_ternary
             ),
         });
     }

@@ -3,8 +3,8 @@
 //! `transcode` covers three families of operations without Python, llama.cpp or
 //! any external process:
 //!
-//! * lossless reblocking of Prism `PQ2_0` into upstream `Q2_0` (delegated to
-//!   the proven [`crate::convert`] path);
+//! * lossless reblocking of Prism `PQ2_0`/`PTQ1_0` into upstream `Q2_0`
+//!   (delegated to the proven [`crate::convert`] path);
 //! * float conversion between F32, F16 and BF16;
 //! * dequantization/requantization to Q4_0/Q4_1, Q5_0/Q5_1, Q8_0, the
 //!   K-quant family, TQ1_0/TQ2_0, MXFP4/NVFP4 and Q1_0.
@@ -39,7 +39,7 @@ use crate::types::{type_info, TY_PQ2_0, TY_Q2_0};
 /// The conversion menu shown by the GUI and CLI.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Target {
-    /// Lossless Prism PQ2_0 -> upstream Q2_0 reblocking.
+    /// Lossless Prism PQ2_0/PTQ1_0 -> upstream Q2_0 reblocking.
     Reblock,
     /// 32-bit float (largest, maximum compatibility).
     F32,
@@ -83,6 +83,67 @@ pub enum Target {
     Nvfp4,
     /// Extreme 1-bit compression (experimental).
     Q1_0,
+}
+
+/// What a target does to the weights. The GUI uses this to keep lossless
+/// format changes separate from lossy quantization, instead of calling every
+/// operation a "conversion".
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Operation {
+    /// Layout change with no new quantization: Prism ternary -> Q2_0.
+    LosslessConversion,
+    /// Numeric representation change: F32, F16 or BF16.
+    PrecisionConversion,
+    /// New lower-precision weights; the source information is reduced.
+    Compression,
+}
+
+impl Operation {
+    pub fn label(self) -> &'static str {
+        match self {
+            Operation::LosslessConversion => "Lossless conversion",
+            Operation::PrecisionConversion => "Precision conversion",
+            Operation::Compression => "Lossy compression",
+        }
+    }
+
+    pub fn verb(self) -> &'static str {
+        match self {
+            Operation::LosslessConversion | Operation::PrecisionConversion => "Convert",
+            Operation::Compression => "Compress",
+        }
+    }
+
+    pub fn gerund(self) -> &'static str {
+        match self {
+            Operation::LosslessConversion | Operation::PrecisionConversion => "Converting",
+            Operation::Compression => "Compressing",
+        }
+    }
+
+    pub fn past(self) -> &'static str {
+        match self {
+            Operation::LosslessConversion | Operation::PrecisionConversion => "Converted",
+            Operation::Compression => "Compressed",
+        }
+    }
+
+    pub fn noun(self) -> &'static str {
+        match self {
+            Operation::LosslessConversion | Operation::PrecisionConversion => "Conversion",
+            Operation::Compression => "Compression",
+        }
+    }
+
+    pub fn is_lossless(self) -> bool {
+        matches!(self, Operation::LosslessConversion)
+    }
+}
+
+impl std::fmt::Display for Target {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.short())
+    }
 }
 
 impl Target {
@@ -140,7 +201,7 @@ impl Target {
 
     pub fn title(self) -> &'static str {
         match self {
-            Target::Reblock => "Reblock PQ2_0 to Q2_0 (lossless)",
+            Target::Reblock => "Reblock PQ2_0/PTQ1_0 to Q2_0 (lossless)",
             Target::F32 => "Dequantize to F32 (32-bit float)",
             Target::F16 => "Dequantize to F16 (16-bit float)",
             Target::Bf16 => "Dequantize to BF16 (bfloat16)",
@@ -168,7 +229,7 @@ impl Target {
     pub fn description(self) -> &'static str {
         match self {
             Target::Reblock => {
-                "Only for Prism Ternary Bonsai PQ2_0 files. Rewrites the private 128-value blocks as standard Q2_0 64-value blocks. It is bit-exact and does not decode or requantize anything."
+                "For Prism Ternary Bonsai PQ2_0 and PTQ1_0 files. Rewrites the private 128-value blocks as standard Q2_0 64-value blocks. It is bit-exact and does not decode or requantize anything."
             }
             Target::F32 => {
                 "Decodes every weight to 32-bit float. Maximum precision and compatibility, but the file becomes much larger (about 4 bytes per weight)."
@@ -260,6 +321,15 @@ impl Target {
             Target::Mxfp4 => Some(39),
             Target::Nvfp4 => Some(40),
             Target::Q1_0 => Some(41),
+        }
+    }
+
+    /// The operation this target performs on the source weights.
+    pub fn operation(self) -> Operation {
+        match self {
+            Target::Reblock => Operation::LosslessConversion,
+            Target::F32 | Target::F16 | Target::Bf16 => Operation::PrecisionConversion,
+            _ => Operation::Compression,
         }
     }
 
@@ -431,7 +501,7 @@ pub fn transcode_with_overrides(
             input: input.to_path_buf(),
             output: output.to_path_buf(),
             tensors_total: g.tensors.len(),
-            tensors_pq2: g.pq2_count(),
+            tensors_ternary: g.ternary_count(),
             old_file_size: g.file_len,
             new_file_size,
             old_data_size,
@@ -561,7 +631,7 @@ pub fn transcode_with_overrides(
         input: input.to_path_buf(),
         output: output.to_path_buf(),
         tensors_total: g.tensors.len(),
-        tensors_pq2: g.pq2_count(),
+        tensors_ternary: g.ternary_count(),
         old_file_size: g.file_len,
         new_file_size,
         old_data_size,
@@ -769,7 +839,7 @@ pub fn retarget_tensors(
         input: input.to_path_buf(),
         output: output.to_path_buf(),
         tensors_total: g.tensors.len(),
-        tensors_pq2: g.pq2_count(),
+        tensors_ternary: g.ternary_count(),
         old_file_size: g.file_len,
         new_file_size,
         old_data_size: g.file_len - g.data_start,
@@ -1724,6 +1794,23 @@ fn paths_same(input: &Path, output: &Path) -> io::Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn operations_separate_lossless_conversion_from_compression() {
+        assert_eq!(Target::Reblock.operation(), Operation::LosslessConversion);
+        assert!(Target::Reblock.operation().is_lossless());
+        assert_eq!(Target::F32.operation(), Operation::PrecisionConversion);
+        assert_eq!(Target::F16.operation(), Operation::PrecisionConversion);
+        assert_eq!(Target::Bf16.operation(), Operation::PrecisionConversion);
+        for target in Target::ALL {
+            if !matches!(
+                target,
+                Target::Reblock | Target::F32 | Target::F16 | Target::Bf16
+            ) {
+                assert_eq!(target.operation(), Operation::Compression, "{target:?}");
+            }
+        }
+    }
 
     #[test]
     fn q8_roundtrip_is_close() {

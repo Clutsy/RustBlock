@@ -4,9 +4,9 @@ use std::path::Path;
 use pmetal_gguf::imatrix::IMatrix;
 use pmetal_gguf::{GgufBuilder, MetadataValue};
 use rustblock_core::{
-    compare_quality, diff, estimate_fit, merge, plan_budget, render_chat_template,
+    compare_quality, diff, estimate_fit, merge, merge_lora, plan_budget, render_chat_template,
     retarget_tensors, sha256_file, split, transcode, validate_metadata, BudgetRequest,
-    ConvertOptions, FitRequest, Gguf, Hardware, ImportanceMatrix, Target, VerifyMode,
+    ConvertOptions, FitRequest, Gguf, Hardware, ImportanceMatrix, LoraError, Target, VerifyMode,
 };
 
 fn build_model(path: &Path) {
@@ -35,6 +35,21 @@ fn build_model(path: &Path) {
     file.sync_all().unwrap();
 }
 
+fn build_lora_adapter(path: &Path, architecture: &str) {
+    let mut builder = GgufBuilder::new();
+    builder.add_metadata(
+        "general.architecture",
+        MetadataValue::String(architecture.to_string()),
+    );
+    builder.add_metadata("general.type", MetadataValue::String("adapter".to_string()));
+    builder.add_metadata("adapter.type", MetadataValue::String("lora".to_string()));
+    builder.add_f32_tensor("blk.0.attn_q.weight.lora_a", vec![2, 4], vec![0.0; 8]);
+    builder.add_f32_tensor("blk.0.attn_q.weight.lora_b", vec![4, 2], vec![0.0; 8]);
+    let mut file = File::create(path).unwrap();
+    builder.write(&mut file).unwrap();
+    file.sync_all().unwrap();
+}
+
 fn build_metadata_model(path: &Path, extra: &[(&str, MetadataValue)]) {
     let mut builder = GgufBuilder::new();
     builder.add_metadata(
@@ -52,6 +67,57 @@ fn build_metadata_model(path: &Path, extra: &[(&str, MetadataValue)]) {
     let mut file = File::create(path).unwrap();
     builder.write(&mut file).unwrap();
     file.sync_all().unwrap();
+}
+
+#[test]
+fn detects_lora_metadata_and_rejects_regular_models_as_adapters() {
+    let dir = tempfile::tempdir().unwrap();
+    let adapter = dir.path().join("adapter.gguf");
+    let base = dir.path().join("base.gguf");
+    let output = dir.path().join("merged.gguf");
+    build_lora_adapter(&adapter, "llama");
+    build_model(&base);
+
+    let parsed = Gguf::open(&adapter).unwrap();
+    assert!(parsed.is_lora_adapter());
+    assert_eq!(parsed.architecture().as_deref(), Some("llama"));
+    assert!(!Gguf::open(&base).unwrap().is_lora_adapter());
+
+    let error = merge_lora(&base, &base, &output, 1.0, false).unwrap_err();
+    assert!(matches!(error, LoraError::NotLora));
+}
+
+#[test]
+fn lora_merge_detects_a_peft_adapter_before_requiring_the_merge_tool() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().join("base.gguf");
+    let adapter = dir.path().join("peft-adapter");
+    let output = dir.path().join("merged.gguf");
+    build_model(&base);
+    std::fs::create_dir_all(&adapter).unwrap();
+    std::fs::write(
+        adapter.join("adapter_config.json"),
+        r#"{"peft_type":"LORA","r":2,"lora_alpha":4,"use_dora":true}"#,
+    )
+    .unwrap();
+    std::fs::write(adapter.join("adapter_model.safetensors"), b"").unwrap();
+
+    let error = merge_lora(&base, &adapter, &output, 1.0, false).unwrap_err();
+    assert!(matches!(error, LoraError::Peft(_)), "{error}");
+    assert!(error.to_string().contains("DoRA"), "{error}");
+}
+
+#[test]
+fn lora_merge_rejects_an_architecture_mismatch_before_running_a_tool() {
+    let dir = tempfile::tempdir().unwrap();
+    let adapter = dir.path().join("adapter.gguf");
+    let base = dir.path().join("base.gguf");
+    let output = dir.path().join("merged.gguf");
+    build_lora_adapter(&adapter, "qwen2");
+    build_model(&base);
+
+    let error = merge_lora(&base, &adapter, &output, 1.0, false).unwrap_err();
+    assert!(matches!(error, LoraError::ArchitectureMismatch { .. }));
 }
 
 #[test]

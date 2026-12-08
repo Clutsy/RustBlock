@@ -37,12 +37,12 @@ enum Command {
     },
     /// Verify a GGUF without writing anything.
     ///
-    /// For PQ2_0 files this performs the full lossless split check; for other
+    /// For PQ2_0/PTQ1_0 files this performs the full lossless split check; for other
     /// files it validates the structure only.
     Verify {
         /// GGUF file to verify.
         file: PathBuf,
-        /// Skip the full PQ2_0 bit-exact check (structure only).
+        /// Skip the full PQ2_0/PTQ1_0 bit-exact check (structure only).
         #[arg(long)]
         quick: bool,
         /// Print machine-readable JSON on stdout.
@@ -55,7 +55,7 @@ enum Command {
         input: PathBuf,
         /// Output GGUF.
         output: PathBuf,
-        /// Target layout (default: lossless PQ2_0 -> Q2_0 reblock).
+        /// Target layout (default: lossless PQ2_0/PTQ1_0 -> Q2_0 reblock).
         #[arg(long, value_enum, default_value_t = TargetArg::Reblock)]
         to: TargetArg,
         /// Overwrite an existing output file.
@@ -104,6 +104,8 @@ enum Command {
     Split(advanced::SplitArgs),
     /// Merge numbered GGUF shards.
     Merge(advanced::MergeArgs),
+    /// Merge a GGUF/PEFT LoRA adapter into its base model with llama-export-lora.
+    Lora(advanced::LoraArgs),
     /// Read or edit GGUF metadata.
     Meta(advanced::MetaArgs),
     /// Remove tensors matching a regex.
@@ -287,6 +289,7 @@ fn main() -> Result<()> {
         Command::Fit(args) => advanced::fit(args),
         Command::Split(args) => advanced::split_cmd(args),
         Command::Merge(args) => advanced::merge_cmd(args),
+        Command::Lora(args) => advanced::lora(args),
         Command::Meta(args) => advanced::meta(args),
         Command::Prune(args) => advanced::prune_cmd(args),
         Command::Diff(args) => advanced::diff_cmd(args),
@@ -315,7 +318,8 @@ fn inspect(file: &Path, as_json: bool) -> Result<()> {
         .iter()
         .filter(|t| t.ty == rustblock_core::TY_PTQ1_0)
         .count();
-    let reblockable = pq2 > 0 && ptq1 == 0;
+    let ternary = g.ternary_count();
+    let reblockable = ternary > 0;
     let native_convert = ptq1 == 0 && g.tensors.iter().all(|t| source_supported(t.ty));
     let histogram: Vec<_> = g
         .type_histogram()
@@ -382,10 +386,10 @@ fn inspect(file: &Path, as_json: bool) -> Result<()> {
     );
     println!(
         "reblock:   {}",
-        match (reblockable, ptq1 > 0) {
-            (true, _) => "yes (lossless PQ2_0 -> Q2_0)",
-            (false, true) => "no (PTQ1_0 has no lossless upstream type)",
-            (false, false) => "no (no PQ2_0 tensors found)",
+        if reblockable {
+            "yes (lossless PQ2_0/PTQ1_0 -> Q2_0)"
+        } else {
+            "no (no PQ2_0/PTQ1_0 tensors found)"
         }
     );
     println!(
@@ -395,7 +399,7 @@ fn inspect(file: &Path, as_json: bool) -> Result<()> {
                 "yes ({} targets: float, legacy block quants, K-quants, mixed K-quant presets, TQ1_0/TQ2_0, MXFP4/NVFP4, Q1_0)",
                 Target::ALL.len() - 1 // `Reblock` is not a native target
             ),
-            (false, true) => "no (PTQ1_0 is not supported)".to_string(),
+            (false, true) => "no (PTQ1_0 needs the lossless Q2_0 reblock first)".to_string(),
             (false, false) => "no (file contains an unsupported tensor type)".to_string(),
         }
     );
@@ -409,13 +413,14 @@ fn inspect(file: &Path, as_json: bool) -> Result<()> {
 fn verify_cmd(file: &Path, quick: bool, as_json: bool) -> Result<()> {
     let started = std::time::Instant::now();
     let g = Gguf::open(file).with_context(|| format!("cannot read '{}'", file.display()))?;
+    let ternary = g.ternary_count();
     let pq2 = g.pq2_count();
     let ptq1 = g
         .tensors
         .iter()
         .filter(|t| t.ty == rustblock_core::TY_PTQ1_0)
         .count();
-    let convertible = pq2 > 0 && ptq1 == 0;
+    let convertible = ternary > 0;
 
     let mut report = None;
     if convertible && !quick {
@@ -483,18 +488,16 @@ fn verify_cmd(file: &Path, quick: bool, as_json: bool) -> Result<()> {
     if convertible {
         if let Some(report) = &report {
             println!(
-                "lossless:  OK ({} PQ2_0 tensors, {} -> {} data)",
-                report.tensors_pq2,
+                "lossless:  OK ({} ternary tensors, {} -> {} data)",
+                report.tensors_ternary,
                 human_bytes(report.old_data_size),
                 human_bytes(report.new_data_size)
             );
         } else {
             println!("lossless:  skipped (--quick)");
         }
-    } else if ptq1 > 0 {
-        println!("lossless:  not supported (PTQ1_0 has no lossless upstream type)");
     } else {
-        println!("lossless:  not needed (no PQ2_0 tensors found)");
+        println!("lossless:  not needed (no PQ2_0/PTQ1_0 tensors found)");
     }
     println!("elapsed:   {}", human_duration(elapsed));
     Ok(())
@@ -599,7 +602,7 @@ fn convert_cmd(args: ConvertCli<'_>) -> Result<()> {
             "dry_run": report.dry_run,
             "target": target.short(),
             "tensors_total": report.tensors_total,
-            "tensors_pq2_0": report.tensors_pq2,
+            "tensors_ternary": report.tensors_ternary,
             "old_file_size": report.old_file_size,
             "new_file_size": report.new_file_size,
             "old_data_size": report.old_data_size,
@@ -623,8 +626,8 @@ fn convert_cmd(args: ConvertCli<'_>) -> Result<()> {
     println!("target:    {}", target.short());
     if target == Target::Reblock {
         println!(
-            "tensors:   {} ({} PQ2_0 -> Q2_0)",
-            report.tensors_total, report.tensors_pq2
+            "tensors:   {} ({} ternary -> Q2_0)",
+            report.tensors_total, report.tensors_ternary
         );
     } else {
         println!("tensors:   {}", report.tensors_total);

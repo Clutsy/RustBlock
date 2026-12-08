@@ -6,7 +6,6 @@
 
 use std::fs::File;
 use std::path::Path;
-use std::process::Command;
 
 use pmetal_gguf::dequant;
 use pmetal_gguf::{GgmlType, GgufContent, TensorInfo};
@@ -339,7 +338,7 @@ pub fn run_kld(
         (None, Some(record)) => (record, false),
         (None, None) => return Err(KldError::MissingMode),
     };
-    let mut command = Command::new(&tool);
+    let mut command = crate::hidden_command(&tool);
     command
         .arg("-m")
         .arg(model)

@@ -2,7 +2,6 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use crate::imatrix::find_tool;
 
@@ -58,7 +57,7 @@ pub fn install_ollama(
         let Some(ollama) = find_tool("ollama") else {
             return Err(InstallError::MissingOllama);
         };
-        let output = Command::new(ollama)
+        let output = crate::hidden_command(ollama)
             .args(["create", name, "-f"])
             .arg(&modelfile)
             .output()
@@ -104,7 +103,7 @@ pub fn quick_test(
     tokens: u32,
 ) -> Result<QuickTestReport, InstallError> {
     let tool = find_tool("llama-cli").ok_or(InstallError::MissingLlamaCli)?;
-    let output = Command::new(&tool)
+    let output = crate::hidden_command(&tool)
         .arg("-m")
         .arg(model)
         .arg("-p")

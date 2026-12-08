@@ -20,7 +20,7 @@ iced = { version = "0.14", features = ["image-without-codecs", "smol", "canvas"]
 rfd = "0.17"
 ureq = { version = "2", features = ["json"] }
 urlencoding = "2"
-image = { version = "0.25", default-features = false, features = ["png"] }
+image = { version = "0.25", default-features = false, features = ["png", "gif"] }
 rayon = "1.10"
 regex = "1"
 sha2 = "0.10"

@@ -8,7 +8,6 @@
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use pmetal_gguf::dequant;
 use pmetal_gguf::imatrix::IMatrix;
@@ -226,7 +225,7 @@ pub fn generate_with_llama_imatrix(
     chunks: usize,
 ) -> Result<PathBuf, ImatrixError> {
     let tool = find_tool("llama-imatrix").ok_or(ImatrixError::MissingGenerator)?;
-    let status = Command::new(&tool)
+    let status = crate::hidden_command(&tool)
         .arg("-m")
         .arg(model)
         .arg("-f")

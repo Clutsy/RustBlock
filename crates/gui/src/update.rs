@@ -8,8 +8,6 @@
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-#[cfg(windows)]
-use std::process::Command;
 use std::time::Duration;
 
 use serde_json::Value;
@@ -187,7 +185,7 @@ pub fn run_installer(path: &Path) -> Result<(), String> {
     }
     #[cfg(windows)]
     {
-        Command::new(path)
+        rustblock_core::hidden_command(path)
             .args([
                 "/SILENT",
                 "/CLOSEAPPLICATIONS",

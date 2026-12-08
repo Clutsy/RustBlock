@@ -10,6 +10,7 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use sha2::{Digest, Sha256};
 
@@ -38,6 +39,10 @@ pub struct DownloadOptions {
     /// Hash the finished file even when no expected hash is available.
     /// Set to false to skip the full read on slow disks.
     pub compute_sha256: bool,
+    /// While this flag is set the transfer and verification loops wait instead
+    /// of reading or writing. The ranged worker keeps its state, so resuming
+    /// continues from the same point.
+    pub pause: Option<Arc<AtomicBool>>,
 }
 
 impl Default for DownloadOptions {
@@ -50,6 +55,7 @@ impl Default for DownloadOptions {
                 .ok()
                 .filter(|value| !value.trim().is_empty()),
             compute_sha256: true,
+            pause: None,
         }
     }
 }
@@ -132,9 +138,10 @@ fn download_impl(
     on_progress: Option<&(dyn Fn(u64, u64) + Sync)>,
     on_verify: Option<&(dyn Fn(u64, u64) + Sync)>,
 ) -> Result<DownloadReport, DownloadError> {
+    wait_if_paused(options.pause.as_deref(), cancel)?;
     if destination.exists() && !options.force {
         let bytes = destination.metadata().map(|m| m.len()).unwrap_or(0);
-        let sha256 = hash_if_requested(destination, bytes, options, on_verify)?;
+        let sha256 = hash_if_requested(destination, bytes, options, cancel, on_verify)?;
         if let Some(expected) = &options.expected_sha256 {
             if !sha256.eq_ignore_ascii_case(expected.trim()) {
                 return Err(DownloadError::HashMismatch {
@@ -198,7 +205,8 @@ fn download_impl(
             expected: total,
         });
     }
-    let sha256 = hash_if_requested(&partial, total, options, on_verify)?;
+    wait_if_paused(options.pause.as_deref(), cancel)?;
+    let sha256 = hash_if_requested(&partial, total, options, cancel, on_verify)?;
     if let Some(expected) = &options.expected_sha256 {
         if !sha256.eq_ignore_ascii_case(expected.trim()) {
             let _ = fs::remove_file(&partial);
@@ -211,6 +219,7 @@ fn download_impl(
     if destination.exists() {
         fs::remove_file(destination).map_err(|error| DownloadError::Io(error.to_string()))?;
     }
+    wait_if_paused(options.pause.as_deref(), cancel)?;
     fs::rename(&partial, destination).map_err(|error| DownloadError::Io(error.to_string()))?;
     if let Some(callback) = on_progress {
         callback(total, total);
@@ -287,6 +296,7 @@ fn request_range(
     start: u64,
     end: u64,
     options: &DownloadOptions,
+    cancel: &AtomicBool,
     on_bytes: &(dyn Fn(u64) + Sync),
 ) -> Result<Vec<u8>, DownloadError> {
     let mut request = ureq::get(url)
@@ -302,6 +312,7 @@ fn request_range(
     let mut data = Vec::new();
     let mut buffer = vec![0u8; 256 * 1024];
     loop {
+        wait_if_paused(options.pause.as_deref(), cancel)?;
         let read = reader
             .read(&mut buffer)
             .map_err(|error| DownloadError::Io(error.to_string()))?;
@@ -344,9 +355,7 @@ fn download_single(
     let mut buffer = vec![0u8; 256 * 1024];
     let mut written = start;
     loop {
-        if cancel.load(Ordering::Relaxed) {
-            return Err(DownloadError::Cancelled);
-        }
+        wait_if_paused(options.pause.as_deref(), cancel)?;
         let read = reader
             .read(&mut buffer)
             .map_err(|error| DownloadError::Io(error.to_string()))?;
@@ -378,6 +387,7 @@ fn download_ranges(
     cancel: &AtomicBool,
     on_progress: Option<&(dyn Fn(u64, u64) + Sync)>,
 ) -> Result<(), DownloadError> {
+    wait_if_paused(options.pause.as_deref(), cancel)?;
     let chunk = total.div_ceil(connections as u64);
     let mut jobs = Vec::new();
     for index in 0..connections {
@@ -399,7 +409,7 @@ fn download_ranges(
             let url = url.to_string();
             let options = options.clone();
             scope.spawn(move || {
-                if cancel.load(Ordering::Relaxed) {
+                if wait_if_paused(options.pause.as_deref(), cancel).is_err() {
                     *failure.lock().expect("failure lock") = Some("cancelled".to_string());
                     return;
                 }
@@ -409,7 +419,7 @@ fn download_ranges(
                         callback(complete, total);
                     }
                 };
-                match request_range(&url, *start, *end, &options, &report) {
+                match request_range(&url, *start, *end, &options, cancel, &report) {
                     Ok(data) => {
                         results.lock().expect("results lock").insert(*index, data);
                     }
@@ -426,6 +436,7 @@ fn download_ranges(
         }
         return Err(DownloadError::Http(error));
     }
+    wait_if_paused(options.pause.as_deref(), cancel)?;
     let mut file = File::create(partial).map_err(|error| DownloadError::Io(error.to_string()))?;
     let results = results.lock().expect("results lock");
     for (index, start, end) in jobs {
@@ -519,17 +530,20 @@ fn hash_if_requested(
     path: &Path,
     total: u64,
     options: &DownloadOptions,
+    cancel: &AtomicBool,
     on_verify: Option<&(dyn Fn(u64, u64) + Sync)>,
 ) -> Result<String, DownloadError> {
     if !options.compute_sha256 && options.expected_sha256.is_none() {
         return Ok(String::new());
     }
-    sha256(path, total, on_verify)
+    sha256(path, total, options.pause.as_deref(), cancel, on_verify)
 }
 
 fn sha256(
     path: &Path,
     total: u64,
+    pause: Option<&AtomicBool>,
+    cancel: &AtomicBool,
     on_verify: Option<&(dyn Fn(u64, u64) + Sync)>,
 ) -> Result<String, DownloadError> {
     let mut file = File::open(path).map_err(|error| DownloadError::Io(error.to_string()))?;
@@ -541,6 +555,7 @@ fn sha256(
         callback(0, total);
     }
     loop {
+        wait_if_paused(pause, cancel)?;
         let read = file
             .read(&mut buffer)
             .map_err(|error| DownloadError::Io(error.to_string()))?;
@@ -560,6 +575,23 @@ fn sha256(
         callback(done, total.max(done));
     }
     Ok(format!("{:x}", hasher.finalize()))
+}
+
+/// Block the calling downloader while the UI has paused it. Cancellation is
+/// checked at the same time so a paused worker can still be stopped cleanly.
+fn wait_if_paused(pause: Option<&AtomicBool>, cancel: &AtomicBool) -> Result<(), DownloadError> {
+    if let Some(pause) = pause {
+        while pause.load(Ordering::Relaxed) {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(DownloadError::Cancelled);
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+    if cancel.load(Ordering::Relaxed) {
+        return Err(DownloadError::Cancelled);
+    }
+    Ok(())
 }
 
 /// Download the optional vision projector next to its model. The caller passes
@@ -727,6 +759,39 @@ mod tests {
     }
 
     #[test]
+    fn pause_holds_the_transfer_until_resumed() {
+        let data = vec![9u8; 256 * 1024];
+        let (url, stop, handle) = server(data.clone());
+        let dir = tempfile::tempdir().unwrap();
+        let destination = dir.path().join("model.gguf");
+        let paused = Arc::new(AtomicBool::new(true));
+        let paused_for_options = paused.clone();
+        let destination_for_thread = destination.clone();
+        let worker = std::thread::spawn(move || {
+            let cancel = AtomicBool::new(false);
+            download_url(
+                &url,
+                &destination_for_thread,
+                &DownloadOptions {
+                    connections: 4,
+                    pause: Some(paused_for_options),
+                    ..DownloadOptions::default()
+                },
+                &cancel,
+            )
+        });
+        std::thread::sleep(Duration::from_millis(150));
+        assert!(!destination.exists(), "paused download wrote the file");
+        assert!(!worker.is_finished(), "paused worker exited early");
+        paused.store(false, Ordering::Relaxed);
+        let report = worker.join().unwrap().unwrap();
+        stop.store(true, Ordering::Relaxed);
+        handle.join().unwrap();
+        assert_eq!(report.bytes, data.len() as u64);
+        assert_eq!(std::fs::read(&destination).unwrap(), data);
+    }
+
+    #[test]
     fn batch_events_cover_each_file() {
         let data = (0..524_288u32)
             .map(|value| (value % 251) as u8)
@@ -831,7 +896,14 @@ mod tests {
         let handle = std::thread::spawn(move || {
             while !stop_thread.load(Ordering::Relaxed) {
                 match listener.accept() {
-                    Ok((stream, _)) => serve_range_only(stream, &data),
+                    Ok((stream, _)) => {
+                        // On Windows an accepted socket can inherit the listener's
+                        // non-blocking mode; the request must block until it arrives.
+                        if stream.set_nonblocking(false).is_err() {
+                            break;
+                        }
+                        serve_range_only(stream, &data);
+                    }
                     Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                         std::thread::sleep(Duration::from_millis(1));
                     }

@@ -5,8 +5,8 @@
 
 use iced::widget::canvas::{Frame, Path, Stroke};
 use iced::widget::{
-    button, canvas, checkbox, column, container, image, progress_bar, row, scrollable, space,
-    stack, text, text_input, MouseArea,
+    button, canvas, checkbox, column, container, image, pick_list, progress_bar, row, scrollable,
+    space, stack, text, text_input, MouseArea,
 };
 use iced::{
     mouse, Alignment, Border, Color, ContentFit, Element, Font, Length, Padding, Point, Rectangle,
@@ -14,20 +14,24 @@ use iced::{
 };
 
 use crate::app::{
-    detected_hardware, format_count, short_date, size_fit_badge, DownloadUi, HfState, LogLevel,
-    Message, RustBlock, Tab, UpdateState,
+    format_count, short_date, size_fit_badge, DownloadUi, HfState, LogLevel, Message, RustBlock,
+    SplashUi, Tab, UpdateState,
 };
 use crate::deploy::Runtime;
 use crate::hf::{self, HfFile, HfModel, HfSort};
 use crate::model::{
-    human_bytes, human_duration, human_speed, looks_quantized_name, shorten, DownloadState,
-    InspectorBlock, InspectorData, JobStatus, OutputMode, Settings, Source, VerifyKind,
+    human_bytes, human_duration, human_speed, looks_prism_ternary_name, looks_quantized_name,
+    shorten, DownloadState, InspectorBlock, InspectorData, JobStatus, OutputMode, Settings, Source,
+    VerifyKind,
 };
 use crate::theme::{
     self, ACCENT, ACCENT_DARK, BORDER, ERROR, INFO, INK, MUTED, OK, PANEL, PANEL_2, PANEL_3, STEEL,
     STEEL_LIGHT, TEXT, WARN, WELL,
 };
-use rustblock_core::{conversion_workers, imatrix::find_tool, FitEstimate, Target, VerifyMode};
+use rustblock_core::{
+    conversion_workers, imatrix::find_tool, FitEstimate, Operation, Target, VerifyMode,
+};
+use std::time::Duration;
 
 fn spacer() -> iced::widget::Space {
     space().width(Length::Fill)
@@ -45,6 +49,9 @@ const MONO: Font = Font::MONOSPACE;
 // ----- Root ---------------------------------------------------------------
 
 pub fn view<'a>(app: &'a RustBlock) -> El<'a> {
+    if let Some(splash) = &app.splash {
+        return splash_view(app, splash);
+    }
     let mut layout = column![chrome(app)].spacing(0);
     layout = layout.push(content(app));
     if app.show_log {
@@ -74,6 +81,9 @@ pub fn view<'a>(app: &'a RustBlock) -> El<'a> {
     if app.deploy.is_some() {
         layers.push(deploy_modal(app));
     }
+    if app.lora.is_some() {
+        layers.push(lora_modal(app));
+    }
     if app.confirm_close {
         layers.push(confirm_close_modal());
     }
@@ -85,6 +95,108 @@ pub fn view<'a>(app: &'a RustBlock) -> El<'a> {
         .height(Length::Fill)
         .into()
 }
+
+/// Full-window startup screen: animated mark, wordmark watermark and the
+/// startup stages. It replaces the chrome until settings/hardware are ready.
+fn splash_view<'a>(app: &'a RustBlock, splash: &'a SplashUi) -> El<'a> {
+    let mark: El<'a> = match splash.frames.get(splash.frame) {
+        Some((handle, _)) => image(handle.clone())
+            .width(Length::Fixed(178.0))
+            .height(Length::Fixed(178.0 / splash.aspect()))
+            .content_fit(ContentFit::Contain)
+            .into(),
+        None => image(app.logo.clone())
+            .width(Length::Fixed(150.0))
+            .height(Length::Fixed(150.0))
+            .content_fit(ContentFit::Contain)
+            .opacity(0.9_f32)
+            .into(),
+    };
+    let elapsed = splash.started.elapsed().as_secs_f32();
+    let fraction = if splash.hardware_ready {
+        1.0
+    } else {
+        (elapsed / SPLASH_MIN_SECONDS).clamp(0.0, 0.92)
+    };
+    let status = if splash.hardware_ready {
+        "Hardware ready · opening workspace"
+    } else if elapsed < 1.0 {
+        "Loading settings · preparing the queue"
+    } else {
+        "Detecting RAM and video memory · checking for updates"
+    };
+
+    let watermark: El<'a> = container(
+        image(app.wordmark.clone())
+            .width(Length::Fixed(760.0))
+            .height(Length::Fixed(760.0 / app.wordmark_aspect.max(0.1)))
+            .content_fit(ContentFit::Contain)
+            .opacity(0.045_f32),
+    )
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .center(Length::Fill)
+    .into();
+
+    let content: El<'a> = container(
+        column![
+            image(app.wordmark.clone())
+                .width(Length::Fixed(278.0))
+                .height(Length::Fixed(278.0 / app.wordmark_aspect.max(0.1)))
+                .content_fit(ContentFit::Contain),
+            container(mark).padding(Padding::from([16.0, 0.0])),
+            text("RUSTBLOCK").size(12.0).font(MONO).color(STEEL_LIGHT),
+            text(status).size(10.0).color(MUTED),
+            container(
+                progress_bar(0.0..=1.0, fraction)
+                    .girth(3.0)
+                    .style(theme::progress),
+            )
+            .width(Length::Fixed(320.0))
+            .padding(Padding::from([8.0, 0.0])),
+            text(format!(
+                "v{} · native GGUF workbench",
+                env!("CARGO_PKG_VERSION")
+            ))
+            .size(8.5)
+            .font(MONO)
+            .color(MUTED),
+        ]
+        .spacing(4)
+        .align_x(Alignment::Center),
+    )
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .center(Length::Fill)
+    .into();
+
+    let drag: El<'a> = MouseArea::new(space().width(Length::Fill).height(Length::Fill))
+        .on_press(Message::DragWindow)
+        .into();
+    let chrome_layer: El<'a> = container(
+        row![
+            text("LOADING").size(8.5).font(MONO).color(STEEL),
+            spacer(),
+            window_button(WindowIcon::Close, Message::CloseWindow),
+        ]
+        .align_y(Alignment::Center)
+        .padding(Padding::from([10.0, 14.0])),
+    )
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .align_y(Alignment::Start)
+    .into();
+
+    let mut layers: Vec<El<'a>> = vec![watermark, drag, content, chrome_layer];
+    layers.extend(resize_edges());
+    container(stack(layers).width(Length::Fill).height(Length::Fill))
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .style(theme::plain(crate::theme::BG))
+        .into()
+}
+
+const SPLASH_MIN_SECONDS: f32 = 2.4;
 
 /// The window is frameless, so the resize grips are ours: five pixels on each
 /// edge, nine on the corners, with the matching cursor.
@@ -564,7 +676,14 @@ fn status_pill(app: &RustBlock) -> El<'static> {
                 _ => None,
             })
             .unwrap_or(0.0);
-        (format!("Converting {:.0}%", progress * 100.0), ACCENT)
+        (
+            format!(
+                "{} {:.0}%",
+                active_operation(app).gerund(),
+                progress * 100.0
+            ),
+            ACCENT,
+        )
     } else if app.hf_busy() {
         ("Hub busy".to_string(), INFO)
     } else {
@@ -606,18 +725,59 @@ fn convert_page(app: &RustBlock) -> El<'_> {
         .into()
 }
 
+/// The operation of the selected files when they all agree. `None` means the
+/// queue is mixed and the button must describe a batch, not one target.
+fn selected_operation(app: &RustBlock) -> Option<Operation> {
+    let mut operation = None;
+    for job in app
+        .jobs
+        .iter()
+        .filter(|job| job.analysis.can_target(job.target))
+    {
+        let current = job.target.operation();
+        match operation {
+            None => operation = Some(current),
+            Some(previous) if previous != current => return None,
+            _ => {}
+        }
+    }
+    operation
+}
+
+fn active_operation(app: &RustBlock) -> Operation {
+    app.jobs
+        .iter()
+        .find_map(|job| match job.status {
+            JobStatus::Running(_) => Some(job.target.operation()),
+            _ => None,
+        })
+        .unwrap_or_else(|| app.settings.target.operation())
+}
+
 fn convert_header(app: &RustBlock) -> El<'static> {
     let (ready, running, done, failed) = app.queue_counts();
     let running_batch = app.is_running();
     let count = app.selected_jobs();
+    let uniform = selected_operation(app);
+    let fallback = app.settings.target.operation();
     let label = if running_batch {
-        "Converting…".to_string()
+        format!("{}…", active_operation(app).gerund())
     } else if count == 0 {
-        "Start conversion".to_string()
-    } else if count == 1 {
-        "Convert 1 file".to_string()
+        format!("Start {}", fallback.noun().to_lowercase())
+    } else if let Some(operation) = uniform {
+        if operation == Operation::Compression {
+            if count == 1 {
+                format!("{} 1 file", operation.verb())
+            } else {
+                format!("{} {count} files", operation.verb())
+            }
+        } else if count == 1 {
+            "Start conversion".to_string()
+        } else {
+            format!("Start conversion ({count})")
+        }
     } else {
-        format!("Convert {count} files")
+        format!("Start batch ({count})")
     };
     let can_start = !running_batch && count > 0;
 
@@ -850,6 +1010,28 @@ fn drop_hint(app: &RustBlock) -> El<'static> {
 fn job_card<'a>(app: &'a RustBlock, job: &'a crate::model::Job) -> El<'a> {
     let selected = app.selected_job == Some(job.id);
     let (status, color) = job_status(job);
+    let choices: Vec<Target> = Target::ALL
+        .iter()
+        .copied()
+        .filter(|target| job.analysis.can_target(*target))
+        .collect();
+    let picker: El<'a> = if job.analysis.is_prism_ternary() {
+        let color = if app.ternary_blink { OK } else { STEEL };
+        let badge = container(text("Q2_0").size(10.0).font(MONO).color(color))
+            .padding(Padding::from([3.0, 8.0]))
+            .style(move |_| theme::outlined(PANEL_3, color, 4.0));
+        with_target_tooltip(Target::Reblock, badge)
+    } else if choices.is_empty() {
+        chip("LoRA adapter", PANEL_3, WARN)
+    } else {
+        pick_list(choices, Some(job.target), move |target| {
+            Message::SetJobTarget(job.id, target)
+        })
+        .text_size(10.0)
+        .padding(Padding::from([3.0, 6.0]))
+        .width(Length::Fixed(112.0))
+        .into()
+    };
 
     let mut body = column![
         row![
@@ -858,7 +1040,7 @@ fn job_card<'a>(app: &'a RustBlock, job: &'a crate::model::Job) -> El<'a> {
                 .font(MONO)
                 .color(STEEL_LIGHT)
                 .width(Length::Fill),
-            chip(job.target.short(), PANEL_3, TEXT),
+            picker,
         ]
         .align_y(Alignment::Center)
         .spacing(8),
@@ -1109,6 +1291,8 @@ fn settings_rail(app: &RustBlock) -> El<'_> {
         destination_section(app),
         divider(),
         verification_section(app),
+        divider(),
+        tools_section(app),
         text("Tip: the fit badge is an estimate at 4096 tokens, not a promise.")
             .size(9.0)
             .color(MUTED),
@@ -1121,6 +1305,26 @@ fn settings_rail(app: &RustBlock) -> El<'_> {
         .padding(Padding::from([16.0, 16.0]))
         .style(|_| theme::outlined(PANEL, BORDER, 0.0))
         .into()
+}
+
+/// Adapter work lives in the right rail next to the conversion settings, not
+/// in the queue header: merging a LoRA is a tool on a finished/base model.
+fn tools_section(app: &RustBlock) -> El<'static> {
+    let running = app.is_running();
+    column![
+        section_label("TOOLS"),
+        text("LoRA merge").size(11.0).color(TEXT),
+        text("Merge a GGUF adapter or a PEFT folder into a base model and write a new GGUF. The adapter and base stay read-only.")
+            .size(9.0)
+            .color(MUTED),
+        button(text(if running { "Busy…" } else { "Apply LoRA" }).size(10.5))
+            .on_press_maybe((!running).then_some(Message::OpenLora))
+            .width(Length::Fill)
+            .padding(Padding::from([7.0, 10.0]))
+            .style(theme::secondary),
+    ]
+    .spacing(5)
+    .into()
 }
 
 fn format_section(app: &RustBlock) -> El<'static> {
@@ -1149,7 +1353,7 @@ fn format_section(app: &RustBlock) -> El<'static> {
 
     let mut section = column![
         row![
-            section_label("OUTPUT FORMAT"),
+            section_label("DEFAULT FORMAT"),
             spacer(),
             button(text("Suggest a format").size(9.0).color(STEEL_LIGHT))
                 .on_press_maybe((!running).then_some(Message::SuggestTarget))
@@ -1158,9 +1362,23 @@ fn format_section(app: &RustBlock) -> El<'static> {
         ]
         .align_y(Alignment::Center),
         text(app.settings.target.short()).size(24.0).color(TEXT),
-        text(target_caption(app.settings.target))
-            .size(9.5)
-            .color(MUTED),
+        row![
+            chip_text(
+                app.settings.target.operation().label().to_string(),
+                if app.settings.target.operation().is_lossless() {
+                    OK
+                } else if app.settings.target.is_quantized() {
+                    WARN
+                } else {
+                    MUTED
+                }
+            ),
+            text(target_caption(app.settings.target))
+                .size(9.5)
+                .color(MUTED),
+        ]
+        .spacing(7)
+        .align_y(Alignment::Center),
     ]
     .spacing(4);
 
@@ -1169,6 +1387,11 @@ fn format_section(app: &RustBlock) -> El<'static> {
         app.settings.target,
         Message::SetTarget,
     ));
+    section = section.push(
+        text("New files start with this format; use the picker on a file to keep a different target.")
+            .size(8.5)
+            .color(MUTED),
+    );
     if !ternary.is_empty() {
         section = section.push(
             row![
@@ -1186,6 +1409,48 @@ fn format_section(app: &RustBlock) -> El<'static> {
     section.into()
 }
 
+fn target_explanation(target: Target) -> El<'static> {
+    let operation = target.operation();
+    container(
+        column![
+            row![
+                text(target.short()).size(10.0).font(MONO).color(TEXT),
+                text(operation.label())
+                    .size(8.5)
+                    .font(MONO)
+                    .color(if operation.is_lossless() {
+                        OK
+                    } else if target.is_quantized() {
+                        WARN
+                    } else {
+                        MUTED
+                    }),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
+            text(target.description())
+                .size(9.0)
+                .color(STEEL_LIGHT)
+                .width(Length::Fixed(260.0)),
+        ]
+        .spacing(3),
+    )
+    .padding(8)
+    .style(|_| theme::outlined(PANEL_2, BORDER, 6.0))
+    .into()
+}
+
+fn with_target_tooltip<'a>(target: Target, content: impl Into<El<'a>>) -> El<'a> {
+    iced::widget::tooltip(
+        content,
+        target_explanation(target),
+        iced::widget::tooltip::Position::Top,
+    )
+    .delay(Duration::from_millis(450))
+    .gap(6)
+    .into()
+}
+
 fn target_grid(
     targets: &[Target],
     selected: Target,
@@ -1195,20 +1460,21 @@ fn target_grid(
     for chunk in targets.chunks(3) {
         let mut line = row![].spacing(4);
         for target in chunk {
+            let button = button(
+                text(target.short())
+                    .size(9.5)
+                    .color(if *target == selected {
+                        INK
+                    } else {
+                        STEEL_LIGHT
+                    }),
+            )
+            .on_press(message(*target))
+            .width(Length::Fill)
+            .padding(Padding::from([6.0, 4.0]))
+            .style(theme::segment(*target == selected));
             line = line.push(
-                button(
-                    text(target.short())
-                        .size(9.5)
-                        .color(if *target == selected {
-                            INK
-                        } else {
-                            STEEL_LIGHT
-                        }),
-                )
-                .on_press(message(*target))
-                .width(Length::FillPortion(1))
-                .padding(Padding::from([6.0, 4.0]))
-                .style(theme::segment(*target == selected)),
+                container(with_target_tooltip(*target, button)).width(Length::FillPortion(1)),
             );
         }
         for _ in chunk.len()..3 {
@@ -1763,7 +2029,9 @@ fn repo_panel(app: &RustBlock) -> El<'_> {
 fn file_row<'a>(app: &'a RustBlock, file: &'a HfFile) -> El<'a> {
     let path = app.settings.download_dir.join(hf::file_name(&file.path));
     let cached = path.exists();
-    let (label, color, _hint) = size_fit_badge(file.size, detected_hardware());
+    let repo = app.selected_repo.as_deref().unwrap_or_default();
+    let in_progress = app.in_progress_download(repo, &file.path);
+    let (label, color, _hint) = size_fit_badge(file.size, app.hardware);
 
     let mut meta = row![
         text(human_bytes(file.size))
@@ -1777,8 +2045,20 @@ fn file_row<'a>(app: &'a RustBlock, file: &'a HfFile) -> El<'a> {
 
     if file.projector {
         meta = meta.push(text("vision projector").size(9.0).color(INFO));
+    } else if file.lora {
+        meta = meta.push(
+            text(if cached {
+                "LoRA adapter · downloaded"
+            } else {
+                "LoRA adapter · merge with a base model"
+            })
+            .size(9.0)
+            .color(INFO),
+        );
     } else if cached {
         meta = meta.push(text("already downloaded").size(9.0).color(ACCENT));
+    } else if looks_prism_ternary_name(&file.path) {
+        meta = meta.push(text("ternary · lossless reblock").size(9.0).color(OK));
     } else if looks_quantized_name(&file.path) {
         meta = meta.push(text("already quantized").size(9.0).color(WARN));
     }
@@ -1786,7 +2066,17 @@ fn file_row<'a>(app: &'a RustBlock, file: &'a HfFile) -> El<'a> {
         meta = meta.push(text("not a standalone model").size(9.0).color(ERROR));
     }
 
-    let action: El<'_> = if cached {
+    let action: El<'_> = if let Some(download) = in_progress {
+        let label = match download.state {
+            DownloadState::Paused => "Download paused",
+            DownloadState::Queued => "Already in download queue",
+            _ => "Already downloading",
+        };
+        button(text(label).size(9.0).color(MUTED))
+            .padding(Padding::from([5.0, 10.0]))
+            .style(theme::secondary)
+            .into()
+    } else if cached {
         button(text("Add").size(9.5).color(ACCENT))
             .on_press(Message::AddCached(path))
             .padding(Padding::from([5.0, 10.0]))
@@ -1799,11 +2089,15 @@ fn file_row<'a>(app: &'a RustBlock, file: &'a HfFile) -> El<'a> {
             .style(theme::secondary)
             .into()
     } else if file.supported {
-        button(text("Get").size(9.5).color(INK))
-            .on_press(Message::Download(file.clone()))
-            .padding(Padding::from([5.0, 12.0]))
-            .style(theme::primary)
-            .into()
+        button(
+            text(if file.lora { "Get LoRA" } else { "Get" })
+                .size(9.5)
+                .color(INK),
+        )
+        .on_press(Message::Download(file.clone()))
+        .padding(Padding::from([5.0, 12.0]))
+        .style(theme::primary)
+        .into()
     } else {
         button(text("—").size(9.5).color(MUTED))
             .padding(Padding::from([5.0, 12.0]))
@@ -1842,6 +2136,8 @@ fn download_card(download: &DownloadUi) -> El<'_> {
                 "Verifying SHA-256"
             } else if download.projector {
                 "Vision projector"
+            } else if download.lora {
+                "Downloading LoRA"
             } else {
                 "Downloading"
             };
@@ -1850,6 +2146,7 @@ fn download_card(download: &DownloadUi) -> El<'_> {
                 if download.verifying { INFO } else { ACCENT },
             )
         }
+        DownloadState::Paused => ("Paused".to_string(), WARN),
         DownloadState::Done => ("Complete".to_string(), OK),
         DownloadState::Failed => ("Failed".to_string(), ERROR),
         DownloadState::Cancelled => ("Cancelled".to_string(), WARN),
@@ -1876,6 +2173,16 @@ fn download_card(download: &DownloadUi) -> El<'_> {
             },
             frac * 100.0,
             human_speed(download.speed)
+        ),
+        DownloadState::Paused => format!(
+            "{} / {} · {:.0}% · paused",
+            human_bytes(download.done),
+            if download.total > 0 {
+                human_bytes(download.total)
+            } else {
+                "?".to_string()
+            },
+            frac * 100.0
         ),
         DownloadState::Done => format!(
             "{} · {}",
@@ -1930,7 +2237,35 @@ fn download_card(download: &DownloadUi) -> El<'_> {
 
     let mut actions = row![].spacing(4);
     match download.state {
-        DownloadState::Queued | DownloadState::Running => {
+        DownloadState::Queued => {
+            actions = actions.push(
+                button(text("Cancel").size(9.0).color(MUTED))
+                    .on_press(Message::CancelDownload(download.id))
+                    .padding(Padding::from([2.0, 6.0]))
+                    .style(theme::ghost),
+            );
+        }
+        DownloadState::Running => {
+            actions = actions.push(
+                button(text("Pause").size(9.0))
+                    .on_press(Message::PauseDownload(download.id))
+                    .padding(Padding::from([2.0, 8.0]))
+                    .style(theme::secondary),
+            );
+            actions = actions.push(
+                button(text("Cancel").size(9.0).color(MUTED))
+                    .on_press(Message::CancelDownload(download.id))
+                    .padding(Padding::from([2.0, 6.0]))
+                    .style(theme::ghost),
+            );
+        }
+        DownloadState::Paused => {
+            actions = actions.push(
+                button(text("Resume").size(9.0).color(INK))
+                    .on_press(Message::ResumeDownload(download.id))
+                    .padding(Padding::from([2.0, 8.0]))
+                    .style(theme::primary),
+            );
             actions = actions.push(
                 button(text("Cancel").size(9.0).color(MUTED))
                     .on_press(Message::CancelDownload(download.id))
@@ -1942,17 +2277,19 @@ fn download_card(download: &DownloadUi) -> El<'_> {
             if let Some(path) = &download.path {
                 if !download.projector {
                     actions = actions.push(
-                        button(text("Add").size(9.0))
+                        button(text(if download.lora { "Apply LoRA" } else { "Add" }).size(9.0))
                             .on_press(Message::AddCached(path.clone()))
                             .padding(Padding::from([2.0, 8.0]))
                             .style(theme::secondary),
                     );
-                    actions = actions.push(
-                        button(text("Deploy").size(9.0))
-                            .on_press(Message::Deploy(path.clone()))
-                            .padding(Padding::from([2.0, 8.0]))
-                            .style(theme::secondary),
-                    );
+                    if !download.lora {
+                        actions = actions.push(
+                            button(text("Deploy").size(9.0))
+                                .on_press(Message::Deploy(path.clone()))
+                                .padding(Padding::from([2.0, 8.0]))
+                                .style(theme::secondary),
+                        );
+                    }
                 }
                 actions = actions.push(
                     button(text("Inspect").size(9.0).color(MUTED))
@@ -1979,9 +2316,11 @@ fn download_card(download: &DownloadUi) -> El<'_> {
     }
     content = content.push(actions);
 
-    if download.quantized {
+    if let Some(warning) = &download.warning {
+        content = content.push(text(warning.as_str()).size(8.5).color(WARN));
+    } else if download.quantized {
         content = content.push(
-            text("Already quantized · converting it again will not restore the original weights.")
+            text("Already quantized · compressing it again will not restore the original weights.")
                 .size(8.5)
                 .color(WARN),
         );
@@ -2036,12 +2375,79 @@ fn inspector_page(app: &RustBlock) -> El<'_> {
         Some(data) => inspector_loaded(app, data),
     };
 
-    column![header, body]
+    column![header, inspector_recent_strip(app), body]
         .spacing(12)
         .padding(Padding::from([18.0, 20.0]))
         .width(Length::Fill)
         .height(Length::Fill)
         .into()
+}
+
+fn inspector_recent_strip(app: &RustBlock) -> El<'static> {
+    if app.inspector_recent.is_empty() {
+        return space().height(Length::Fixed(0.0)).into();
+    }
+    let mut buttons = row![].spacing(5).align_y(Alignment::Center);
+    for path in app.inspector_recent.iter().take(5) {
+        let name = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| path.display().to_string());
+        let active = app
+            .inspector_path
+            .as_ref()
+            .is_some_and(|current| current == path);
+        let chip_button = button(
+            text(shorten(&name, 24))
+                .size(9.0)
+                .font(MONO)
+                .color(if active { TEXT } else { STEEL_LIGHT }),
+        )
+        .on_press(Message::InspectorOpenRecent(path.clone()))
+        .width(Length::Fixed(146.0))
+        .padding(Padding::from([5.0, 7.0]))
+        .style(theme::list_row(active));
+        let hint = container(text(path.display().to_string()).size(9.0).color(TEXT))
+            .padding(7)
+            .style(|_| theme::outlined(PANEL_2, BORDER, 6.0));
+        buttons = buttons.push(
+            iced::widget::tooltip(chip_button, hint, iced::widget::tooltip::Position::Bottom)
+                .gap(6)
+                .delay(Duration::from_millis(400)),
+        );
+    }
+    container(
+        column![
+            row![
+                section_label("RECENT MODELS"),
+                button(text("← Back").size(9.0).color(STEEL_LIGHT))
+                    .on_press_maybe(
+                        (app.inspector_history_index > 0).then_some(Message::InspectorBack),
+                    )
+                    .padding(Padding::from([3.0, 6.0]))
+                    .style(theme::secondary),
+                button(text("Forward →").size(9.0).color(STEEL_LIGHT))
+                    .on_press_maybe(
+                        (app.inspector_history_index + 1 < app.inspector_history.len())
+                            .then_some(Message::InspectorForward),
+                    )
+                    .padding(Padding::from([3.0, 6.0]))
+                    .style(theme::secondary),
+                spacer(),
+                text("switch between inspected models")
+                    .size(8.5)
+                    .color(MUTED),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
+            buttons,
+        ]
+        .spacing(5),
+    )
+    .width(Length::Fill)
+    .padding(Padding::from([7.0, 9.0]))
+    .style(|_| theme::outlined(theme::translucent(PANEL, 0.72), BORDER, 6.0))
+    .into()
 }
 
 fn inspector_empty(app: &RustBlock) -> El<'_> {
@@ -2556,7 +2962,10 @@ fn log_panel(app: &RustBlock) -> El<'_> {
 
 fn help_modal<'a>(app: &'a RustBlock) -> El<'a> {
     let sections = [
-        ("Reblock (Q2_0)", "Lossless conversion of Prism PQ2_0 files to the upstream Q2_0 layout. Use it when the badge says PQ2_0."),
+        ("Conversion vs compression", "Reblock is a lossless conversion: the values do not change, only the block layout. F32/F16/BF16 are precision conversions. Q* and TQ* targets are lossy compression: they replace the weights with lower-precision ones."),
+        ("Per-file format", "Default format applies to new files. Each queue card has its own picker: changing the default later leaves manual choices alone, and a mixed batch says Start batch."),
+        ("LoRA adapters", "GGUF LoRA adapters are detected by metadata (general.type=adapter, adapter.type=lora). Apply LoRA also accepts a PEFT folder or .safetensors file: RustBlock converts it to a temporary GGUF adapter natively, then merges it into the base with llama-export-lora and writes a new GGUF. No Python is needed. Adapter and base stay read-only; set LLAMA_EXPORT_LORA if the merge tool is not on PATH."),
+        ("Ternary Bonsai → Q2_0, lossless", "1. Download or drop the Prism Ternary Bonsai .gguf into Convert. The badge under the file says PQ2_0 (type 142) or PTQ1_0 (type 143).\n2. Keep the target Reblock in the right rail (DEFAULT FORMAT) or choose Reblock on that file's card. Reblock is a lossless conversion, not compression.\n3. Pick the destination, keep Verification on Structure, then press Start conversion. The new file is named <model>-Q2_0.gguf.\nWhat happens: each 128-value Prism block is decoded and split into two standard 64-value Q2_0 blocks with the original fp16 scale. Nothing is dequantized to float and nothing is requantized, so every ternary value is bit-identical. The output loads in upstream llama.cpp b11555+ and LM Studio 2.56+.\nIf the badge already says Q2_0 there is nothing to reblock. Do not choose TQ1_0 or TQ2_0 for this job: those are lossy ternary re-quantizations, not a format reblock.\nCLI equivalent: rustblock convert model-PQ2_0.gguf model-Q2_0.gguf --to reblock --verify structure, then rustblock verify model-Q2_0.gguf."),
         ("Q4_K_M", "The balanced choice for a float model that must fit a normal desktop. Q5_K_M keeps more quality; Q3_K_M saves more space."),
         ("F16 / BF16", "Uncompressed formats. Large, but the safest source if you plan to quantize again later."),
         ("Structure / Full verification", "Structure checks the header and offsets. Full decodes every tensor again and is slower."),
@@ -2565,7 +2974,7 @@ fn help_modal<'a>(app: &'a RustBlock) -> El<'a> {
         ("GPU not detected", "When VRAM is unknown the badge uses system RAM and marks VRAM as not detected. RustBlock never assumes a GPU."),
         ("Benchmark", "Run llama-bench on the newest finished model, or on the first queued file. The result appears above the queue; install llama.cpp tools or set LLAMA_BENCH."),
         ("Updates", "RustBlock checks GitHub Releases on launch. When a newer version exists, Settings shows Install update: it downloads the release installer and restarts the app."),
-        ("GGUF inspector", "Facts, metadata and the tensor type histogram with byte sizes, straight from the file."),
+        ("GGUF inspector", "Facts, metadata and the tensor type histogram with byte sizes, straight from the file. Back and Forward walk the models you opened; RECENT MODELS keeps the last eight so you can switch between them without reopening the picker."),
         ("Shortcuts", "Ctrl+O add files · Ctrl+S start · Ctrl+L log · F1 help"),
     ];
     let mut content = column![
@@ -2611,9 +3020,9 @@ fn requantize_modal() -> El<'static> {
     modal(
         container(
             column![
-                text("Requantization warning").size(17.0).color(WARN),
+                text("Compression warning").size(17.0).color(WARN),
                 text("These files are already quantized.").size(11.0).color(TEXT),
-                text("Converting a quantized model to another quantized format does not restore the weights lost by the first quantization. The result can only be worse and may be noticeably degraded.")
+                text("Compressing a quantized model again does not restore the weights lost by the first quantization. The result can only be worse and may be noticeably degraded.")
                     .size(10.5)
                     .color(MUTED)
                     .width(Length::Fill),
@@ -2626,7 +3035,7 @@ fn requantize_modal() -> El<'static> {
                         .on_press(Message::ConfirmRequantize(false))
                         .padding(Padding::from([7.0, 18.0]))
                         .style(theme::secondary),
-                    button(text("Requantize anyway").size(11.0).color(INK))
+                    button(text("Compress anyway").size(11.0).color(INK))
                         .on_press(Message::ConfirmRequantize(true))
                         .padding(Padding::from([7.0, 18.0]))
                         .style(theme::primary),
@@ -2657,6 +3066,17 @@ fn settings_modal(app: &RustBlock) -> El<'_> {
             "Put a finished download straight into the conversion queue.",
             settings.auto_add_downloads,
             Message::SetAutoAdd,
+        ),
+    ]
+    .spacing(8);
+
+    let startup = column![
+        section_label("STARTUP"),
+        setting_toggle(
+            "Startup sound",
+            "Loop the bundled MP3 while the loading screen is visible.",
+            settings.startup_sound,
+            Message::SetStartupSound,
         ),
     ]
     .spacing(8);
@@ -2847,6 +3267,8 @@ fn settings_modal(app: &RustBlock) -> El<'_> {
 
     let content = column![
         conversion,
+        divider(),
+        startup,
         divider(),
         downloads,
         divider(),
@@ -3135,6 +3557,137 @@ fn deploy_modal(app: &RustBlock) -> El<'_> {
     )
 }
 
+fn lora_modal(app: &RustBlock) -> El<'_> {
+    let Some(lora) = &app.lora else {
+        return space().height(Length::Fixed(0.0)).into();
+    };
+    let can_apply = !lora.busy
+        && !lora.adapter.trim().is_empty()
+        && !lora.base.trim().is_empty()
+        && !lora.scale.trim().is_empty();
+    let tool = find_tool("llama-export-lora");
+
+    let mut status = column![].spacing(5);
+    if let Some(message) = &lora.message {
+        status = status.push(
+            text(message.as_str())
+                .size(9.5)
+                .color(if lora.error.is_some() { ERROR } else { OK }),
+        );
+    }
+    if let Some(error) = &lora.error {
+        status = status.push(text(error.as_str()).size(9.5).color(ERROR));
+    }
+
+    let card = column![
+        row![
+            text("Apply a LoRA adapter").size(18.0).color(TEXT),
+            spacer(),
+            chip("GGUF / PEFT", PANEL_3, INFO),
+        ]
+        .align_y(Alignment::Center),
+        text("Merges a GGUF or PEFT LoRA into its base model and writes a new GGUF. PEFT adapters are converted natively, without Python; the inputs are never modified.")
+            .size(9.5)
+            .color(MUTED),
+        divider(),
+        section_label("LORA ADAPTER"),
+        row![
+            text_input("GGUF, PEFT folder, or .safetensors", &lora.adapter)
+                .on_input(Message::LoraAdapterChanged)
+                .size(10.0)
+                .padding(Padding::from([7.0, 9.0]))
+                .style(theme::text_field)
+                .width(Length::Fill),
+            button(text("File").size(9.5))
+                .on_press_maybe((!lora.busy).then_some(Message::LoraPickAdapter))
+                .padding(Padding::from([6.0, 10.0]))
+                .style(theme::secondary),
+            button(text("Folder").size(9.5))
+                .on_press_maybe((!lora.busy).then_some(Message::LoraPickAdapterFolder))
+                .padding(Padding::from([6.0, 10.0]))
+                .style(theme::secondary),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center),
+        section_label("BASE MODEL"),
+        row![
+            text_input("Path to the base model .gguf", &lora.base)
+                .on_input(Message::LoraBaseChanged)
+                .size(10.0)
+                .padding(Padding::from([7.0, 9.0]))
+                .style(theme::text_field)
+                .width(Length::Fill),
+            button(text("Browse").size(9.5))
+                .on_press_maybe((!lora.busy).then_some(Message::LoraPickBase))
+                .padding(Padding::from([6.0, 10.0]))
+                .style(theme::secondary),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center),
+        section_label("OUTPUT"),
+        row![
+            text_input("Path for the merged .gguf", &lora.output)
+                .on_input(Message::LoraOutputChanged)
+                .size(10.0)
+                .padding(Padding::from([7.0, 9.0]))
+                .style(theme::text_field)
+                .width(Length::Fill),
+            button(text("Choose").size(9.5))
+                .on_press_maybe((!lora.busy).then_some(Message::LoraPickOutput))
+                .padding(Padding::from([6.0, 10.0]))
+                .style(theme::secondary),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center),
+        row![
+            text("Scale").size(10.0).color(STEEL_LIGHT),
+            text_input("1.0", &lora.scale)
+                .on_input(Message::LoraScaleChanged)
+                .size(10.0)
+                .padding(Padding::from([7.0, 9.0]))
+                .style(theme::text_field)
+                .width(Length::Fixed(90.0)),
+            text("1.0 applies the adapter at its trained strength; 0.5 is softer.")
+                .size(9.0)
+                .color(MUTED),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center),
+        text(match &tool {
+            Some(path) => format!(
+                "PEFT conversion is native (no Python). Using {} · the merged GGUF is written as F16; quantize it afterwards if needed.",
+                shorten(&path.display().to_string(), 48)
+            ),
+            None => "llama-export-lora not found. Install llama.cpp or set LLAMA_EXPORT_LORA to its executable.".to_string(),
+        })
+        .size(9.0)
+        .color(if tool.is_some() { MUTED } else { WARN }),
+        status,
+        divider(),
+        row![
+            spacer(),
+            button(text("Close").size(10.5))
+                .on_press_maybe((!lora.busy).then_some(Message::LoraClose))
+                .padding(Padding::from([6.0, 16.0]))
+                .style(theme::secondary),
+            button(text(if lora.busy { "Merging…" } else { "Merge" }).size(10.5).color(INK))
+                .on_press_maybe(can_apply.then_some(Message::LoraApply))
+                .padding(Padding::from([6.0, 18.0]))
+                .style(theme::primary),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center),
+    ]
+    .spacing(9);
+
+    modal(
+        container(card)
+            .width(Length::Fixed(680.0))
+            .padding(20)
+            .style(|_| theme::outlined(PANEL, BORDER, 8.0)),
+    )
+}
+
 fn confirm_close_modal() -> El<'static> {
     modal(
         container(
@@ -3237,7 +3790,7 @@ pub fn fit_summary(fit: &FitEstimate) -> String {
 
 pub fn target_caption(target: Target) -> &'static str {
     match target {
-        Target::Reblock => "Lossless PQ2_0 rewrite",
+        Target::Reblock => "Lossless ternary rewrite",
         Target::F32 => "32-bit float · largest",
         Target::F16 => "16-bit float · high quality",
         Target::Bf16 => "bfloat16 · high quality",
@@ -3287,6 +3840,12 @@ mod tests {
         )));
         let _ = view(&app);
         app.deploy = None;
+        app.lora = Some(crate::app::LoraUi::new(
+            Some(std::path::PathBuf::from("adapter.gguf")),
+            Some(std::path::PathBuf::from("base.gguf")),
+        ));
+        let _ = view(&app);
+        app.lora = None;
         app.confirm_close = true;
         let _ = view(&app);
     }
@@ -3301,6 +3860,13 @@ mod tests {
             app.log_levels[level] = true;
         }
         app.log_filter = "nothing".to_string();
+        let _ = view(&app);
+    }
+
+    #[test]
+    fn startup_splash_builds() {
+        let mut app = RustBlock::empty();
+        app.splash = Some(SplashUi::new());
         let _ = view(&app);
     }
 
@@ -3381,6 +3947,15 @@ mod tests {
             weights_bytes: 10752,
             fit: None,
         });
+        app.inspector_history = vec![
+            std::path::PathBuf::from("first.gguf"),
+            std::path::PathBuf::from("model.gguf"),
+        ];
+        app.inspector_history_index = 1;
+        app.inspector_recent = vec![
+            std::path::PathBuf::from("model.gguf"),
+            std::path::PathBuf::from("first.gguf"),
+        ];
         let _ = view(&app);
         app.inspector_filter = "q4_k".to_string();
         let _ = view(&app);
@@ -3393,5 +3968,50 @@ mod tests {
         for target in Target::ALL {
             assert!(!target_caption(target).is_empty());
         }
+    }
+
+    #[test]
+    fn binary_targets_use_conversion_language_and_mixed_queues_do_not() {
+        assert_eq!(Target::F16.operation(), Operation::PrecisionConversion);
+        assert_eq!(Target::F16.operation().verb(), "Convert");
+        assert_eq!(Target::Q4KM.operation(), Operation::Compression);
+        assert_eq!(Target::Q4KM.operation().verb(), "Compress");
+
+        let mut app = RustBlock::empty();
+        app.jobs.push(crate::model::Job {
+            id: 1,
+            input: std::path::PathBuf::from("float.gguf"),
+            analysis: crate::model::Analysis {
+                version: 3,
+                file_len: 1,
+                alignment: 32,
+                tensors: 1,
+                pq2: 0,
+                ptq1: 0,
+                types: Vec::new(),
+                supported: true,
+                kind: crate::model::FileKind::Float,
+                lora: false,
+                adapter: false,
+                fit: None,
+                error: None,
+            },
+            status: JobStatus::Ready,
+            target: Target::F16,
+            custom_target: true,
+        });
+        assert_eq!(
+            selected_operation(&app),
+            Some(Operation::PrecisionConversion)
+        );
+        app.jobs.push(crate::model::Job {
+            id: 2,
+            input: std::path::PathBuf::from("quantized.gguf"),
+            analysis: app.jobs[0].analysis.clone(),
+            status: JobStatus::Ready,
+            target: Target::Q4KM,
+            custom_target: true,
+        });
+        assert_eq!(selected_operation(&app), None);
     }
 }

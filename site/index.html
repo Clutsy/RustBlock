@@ -199,6 +199,8 @@
             <li>Hugging Face search, full repository links and ModelScope sources</li>
             <li>Fit verdicts computed from the published file size, at 4,096 tokens</li>
             <li>Resumable <code>.part</code> downloads with speed, ETA and partial cleanup</li>
+            <li>Already-quantized files stay downloadable; the warning explains the recompression loss</li>
+            <li>GGUF and PEFT LoRA adapters merged into their base model, with native PEFT conversion</li>
             <li>Vision projectors saved beside their model, never queued for conversion</li>
           </ul>
           <a class="text-link" href="https://github.com/Clutsy/RustBlock#readme" target="_blank" rel="noreferrer">Read the full capability list <span aria-hidden="true">↗</span></a>
@@ -216,7 +218,7 @@
         <div class="targets-copy">
           <p class="eyebrow eyebrow-light">Output formats</p>
           <h2>Twenty-two<br>ways <em>out.</em></h2>
-          <p>Every target is a native encoder, not a placeholder. K-quants follow llama.cpp's mixed recipes so the labels mean what they say. IQ files can be read as sources; ternary and FP4 outputs need a matching runtime.</p>
+          <p>Every target is a native encoder, not a placeholder. Reblock is a lossless conversion; F32/F16/BF16 change precision; K-quants and ternary targets are lossy compression and follow llama.cpp's mixed recipes where applicable. Every queued file keeps its own target, so one batch can mix conversions and quantizations. IQ files can be read as sources; ternary and FP4 outputs need a matching runtime.</p>
           <a class="text-link text-link-light" href="https://github.com/Clutsy/RustBlock#what-it-can-do" target="_blank" rel="noreferrer">Full target reference <span aria-hidden="true">↗</span></a>
         </div>
         <div class="target-groups">
@@ -261,7 +263,7 @@
             </li>
             <li>
               <span class="step-number">02</span>
-              <div><h3>Pick a target</h3><p>All twenty-two formats are visible at once, with hover notes and a recipe engine that follows llama.cpp's mixed K-quant rules.</p></div>
+              <div><h3>Pick a target</h3><p>All twenty-two formats are visible at once, with delayed hover notes and a recipe engine that follows llama.cpp's mixed K-quant rules. Each file has its own picker; the default only applies to new files.</p></div>
             </li>
             <li>
               <span class="step-number">03</span>

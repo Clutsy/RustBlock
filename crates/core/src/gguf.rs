@@ -349,6 +349,15 @@ impl Gguf {
         self.tensors.iter().filter(|t| t.ty == TY_PQ2_0).count()
     }
 
+    /// Number of tensors in either Prism ternary layout that can be reblocked
+    /// losslessly to upstream `Q2_0`.
+    pub fn ternary_count(&self) -> usize {
+        self.tensors
+            .iter()
+            .filter(|t| t.ty == TY_PQ2_0 || t.ty == TY_PTQ1_0)
+            .count()
+    }
+
     pub fn has_ptq1(&self) -> bool {
         self.tensors.iter().any(|t| t.ty == TY_PTQ1_0)
     }
@@ -383,6 +392,35 @@ impl Gguf {
 
     pub fn tensor_data_offset(&self, t: &TensorInfo) -> u64 {
         self.data_start + t.offset
+    }
+
+    /// Decoded string metadata for `key`, when it exists and is a GGUF string.
+    pub fn metadata_string(&self, key: &str) -> Option<String> {
+        let entry = self.kv.iter().find(|entry| entry.key == key)?;
+        if entry.value_type != 8 {
+            return None;
+        }
+        let bytes = self
+            .header
+            .get(entry.value_pos as usize..entry.value_end as usize)?;
+        Some(metadata_display(bytes, entry.value_type))
+    }
+
+    /// True when the file declares itself an adapter of any kind.
+    pub fn is_adapter(&self) -> bool {
+        self.metadata_string("general.type").as_deref() == Some("adapter")
+    }
+
+    /// True for GGUF LoRA adapters (including the temporary adapter written by
+    /// the native PEFT converter): they carry `general.type=adapter` and
+    /// `adapter.type=lora`. A regular model is never an adapter.
+    pub fn is_lora_adapter(&self) -> bool {
+        self.is_adapter() && self.metadata_string("adapter.type").as_deref() == Some("lora")
+    }
+
+    /// The model family declared in `general.architecture`, if present.
+    pub fn architecture(&self) -> Option<String> {
+        self.metadata_string("general.architecture")
     }
 
     /// Decoded `(key, value)` pairs for the first `limit` metadata entries,

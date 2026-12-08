@@ -7,13 +7,48 @@ use clap::Args;
 use rustblock_core::{
     cache_stats, compare_quality, detect_hardware, diff, download_many_with_events, download_url,
     download_url_with_progress, estimate_fit, generate_with_llama_imatrix, human_bytes,
-    install_ollama, merge, metadata_get, metadata_list, metadata_set, plan_budget, prune,
-    quality_csv, quick_test, render_chat_template, run_kld, sha256_file, split, transcode,
+    install_ollama, merge, merge_lora, metadata_get, metadata_list, metadata_set, plan_budget,
+    prune, quality_csv, quick_test, render_chat_template, run_kld, sha256_file, split, transcode,
     trim_cache, validate_metadata, verify_hash, write_lmstudio_instructions, BatchDownloadEvent,
     BudgetRequest, ConvertOptions, DownloadOptions, FitRequest, Hardware, ImportanceMatrix,
     VerifyMode,
 };
 use serde_json::json;
+
+#[derive(Args)]
+pub struct LoraArgs {
+    /// Base GGUF model the adapter was trained on.
+    pub base: PathBuf,
+    /// LoRA adapter: GGUF, PEFT directory, or PEFT .safetensors.
+    pub adapter: PathBuf,
+    /// Destination for the merged model.
+    pub output: PathBuf,
+    /// Adapter strength; 1.0 is the trained strength.
+    #[arg(long, default_value_t = 1.0)]
+    pub scale: f32,
+    /// Overwrite an existing output file.
+    #[arg(long)]
+    pub force: bool,
+}
+
+pub fn lora(args: LoraArgs) -> Result<()> {
+    let report = merge_lora(
+        &args.base,
+        &args.adapter,
+        &args.output,
+        args.scale,
+        args.force,
+    )
+    .context("cannot merge the LoRA adapter")?;
+    println!(
+        "wrote {} ({}, {:.1}s)",
+        report.output.display(),
+        human_bytes(report.bytes),
+        report.seconds
+    );
+    println!("command: {}", report.command);
+    Ok(())
+}
 
 #[derive(Args)]
 pub struct ImatrixArgs {

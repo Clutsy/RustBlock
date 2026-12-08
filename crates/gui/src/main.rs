@@ -10,6 +10,7 @@ mod deploy;
 mod edit;
 mod hf;
 mod model;
+mod startup_audio;
 mod theme;
 mod update;
 mod view;

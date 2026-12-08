@@ -13,7 +13,6 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::Arc;
@@ -26,14 +25,18 @@ use crate::deploy::{self, DeployEvent, DeployUi, Runtime};
 use crate::edit::{self, EditEvent};
 use crate::hf::{self, HfEvent, HfFile, HfModel, HfSort};
 use crate::model::{
-    analyze, human_bytes, human_duration, looks_quantized_name, output_path, path_key,
-    DownloadState, FileKind, InspectorData, Job, JobStatus, OutputMode, RunState, Settings, Source,
+    analyze, human_bytes, human_duration, looks_prism_ternary_name, looks_quantized_name,
+    output_path, path_key, DownloadState, FileKind, InspectorData, Job, JobStatus, OutputMode,
+    RunState, Settings, Source,
 };
 use crate::theme::{self, ERROR, MUTED, OK, WARN};
 use crate::update::{self, Check, UpdateEvent, UpdateInfo};
 use crate::worker::{self, Event, WorkItem, WorkKind};
 use rustblock_core::imatrix::find_tool;
-use rustblock_core::{plan_budget, BudgetRequest, Hardware, Target, VerifyMode};
+use rustblock_core::{
+    hidden_command, merge_lora, plan_budget, BudgetRequest, Hardware, MergeReport, Target,
+    VerifyMode,
+};
 
 /// The three views of the app.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -136,10 +139,15 @@ pub struct DownloadUi {
     pub speed: f64,
     pub quantized: bool,
     pub projector: bool,
+    pub lora: bool,
     pub path: Option<PathBuf>,
+    /// Set when the downloaded GGUF is valid but this build cannot convert it.
+    pub warning: Option<String>,
     pub error: Option<String>,
     pub verifying: bool,
     pub state: DownloadState,
+    /// Cooperative pause flag handed to the core downloader.
+    pub pause: Arc<AtomicBool>,
 }
 
 impl DownloadUi {
@@ -166,6 +174,61 @@ pub struct BenchmarkUi {
     pub model: PathBuf,
     pub receiver: Receiver<BenchmarkEvent>,
     pub handle: JoinHandle<()>,
+}
+
+#[derive(Debug)]
+pub enum LoraEvent {
+    Done(MergeReport),
+    Failed(String),
+}
+
+/// State of the "Apply LoRA" dialog. The adapter can be a GGUF LoRA, a PEFT
+/// directory or a PEFT `.safetensors` file; the base is the model it was
+/// trained on. The merge writes a new GGUF and never edits either input.
+#[derive(Debug, Clone)]
+pub struct LoraUi {
+    pub adapter: String,
+    pub base: String,
+    pub output: String,
+    pub scale: String,
+    pub output_auto: bool,
+    pub busy: bool,
+    pub message: Option<String>,
+    pub error: Option<String>,
+}
+
+impl LoraUi {
+    pub fn new(adapter: Option<PathBuf>, base: Option<PathBuf>) -> Self {
+        let adapter = adapter
+            .map(|path| path.display().to_string())
+            .unwrap_or_default();
+        let base = base
+            .map(|path| path.display().to_string())
+            .unwrap_or_default();
+        let output = if base.is_empty() {
+            String::new()
+        } else {
+            default_lora_output(Path::new(&base)).display().to_string()
+        };
+        Self {
+            adapter,
+            base,
+            output,
+            scale: "1.0".to_string(),
+            output_auto: true,
+            busy: false,
+            message: None,
+            error: None,
+        }
+    }
+}
+
+fn default_lora_output(base: &Path) -> PathBuf {
+    let stem = base
+        .file_stem()
+        .map(|stem| stem.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "model".to_string());
+    base.with_file_name(format!("{stem}-lora.gguf"))
 }
 
 #[derive(Debug, Clone)]
@@ -205,6 +268,39 @@ pub enum HfState {
     Error(String),
 }
 
+/// Startup splash state: the GIF frames, the current frame and the boot stage.
+pub struct SplashUi {
+    pub frames: Vec<(iced::widget::image::Handle, Duration)>,
+    pub aspect: f32,
+    pub frame: usize,
+    pub frame_elapsed: Duration,
+    pub started: Instant,
+    pub last_tick: Instant,
+    pub hardware_ready: bool,
+}
+
+impl SplashUi {
+    pub fn new() -> Self {
+        let now = Instant::now();
+        Self {
+            frames: theme::loading_frames(),
+            aspect: theme::loading_aspect(),
+            frame: 0,
+            frame_elapsed: Duration::ZERO,
+            started: now,
+            last_tick: now,
+            hardware_ready: false,
+        }
+    }
+
+    pub fn aspect(&self) -> f32 {
+        self.aspect
+    }
+}
+
+const SPLASH_MIN: Duration = Duration::from_millis(2400);
+const SPLASH_MAX: Duration = Duration::from_secs(7);
+
 /// Actions the view can trigger.
 #[derive(Debug, Clone)]
 pub enum Message {
@@ -223,6 +319,7 @@ pub enum Message {
     SetAutoAdd(bool),
     SetVerifyDownloads(bool),
     SetConfirmRequantize(bool),
+    SetStartupSound(bool),
     HfEndpointChanged(String),
     PickLmStudioDir,
     PickJanDir,
@@ -238,7 +335,19 @@ pub enum Message {
     CancelBatch,
     ConfirmRequantize(bool),
     SetTarget(Target),
+    SetJobTarget(u64, Target),
     SetVerify(VerifyMode),
+    OpenLora,
+    LoraAdapterChanged(String),
+    LoraBaseChanged(String),
+    LoraOutputChanged(String),
+    LoraScaleChanged(String),
+    LoraPickAdapter,
+    LoraPickAdapterFolder,
+    LoraPickBase,
+    LoraPickOutput,
+    LoraApply,
+    LoraClose,
     SetOverwrite(bool),
     PickOutputDir,
     UseSourceDir,
@@ -248,6 +357,9 @@ pub enum Message {
     InspectorRefresh,
     InspectorPathChanged(String),
     InspectorLoad,
+    InspectorBack,
+    InspectorForward,
+    InspectorOpenRecent(PathBuf),
     InspectorFilterChanged(String),
     InspectorSelect(usize),
     InspectorEditTarget(Target),
@@ -263,6 +375,8 @@ pub enum Message {
     OpenRepo(String),
     AddCached(PathBuf),
     Download(HfFile),
+    PauseDownload(u64),
+    ResumeDownload(u64),
     CancelDownload(u64),
     DismissDownload(u64),
     ClearFinishedDownloads,
@@ -340,12 +454,23 @@ pub struct RustBlock {
     pub edit_error: Option<String>,
     pub edit_done: Option<PathBuf>,
     pub deploy: Option<DeployUi>,
+    pub lora: Option<LoraUi>,
+    pub lora_rx: Option<Receiver<LoraEvent>>,
+    pub lora_worker: Option<JoinHandle<()>>,
     pub maximized: bool,
     pub window: Option<iced::window::Id>,
     pub hardware: Hardware,
     pub logo: iced::widget::image::Handle,
     pub wordmark: iced::widget::image::Handle,
     pub wordmark_aspect: f32,
+    pub splash: Option<SplashUi>,
+    pub boot_rx: Option<Receiver<Hardware>>,
+    pub boot_worker: Option<JoinHandle<()>>,
+    pub inspector_history: Vec<PathBuf>,
+    pub inspector_history_index: usize,
+    pub inspector_recent: Vec<PathBuf>,
+    pub ternary_blink: bool,
+    pub last_ternary_blink: Instant,
 }
 
 fn default_edit_output(path: &Path) -> PathBuf {
@@ -367,7 +492,7 @@ fn spawn_benchmark(model: PathBuf) -> BenchmarkUi {
     let model_thread = model.clone();
     let handle = thread::spawn(move || {
         let result: Result<(bool, String), String> = if let Some(tool) = find_tool("llama-bench") {
-            Command::new(&tool)
+            hidden_command(&tool)
                 .arg("-m")
                 .arg(&model_thread)
                 .arg("-ngl")
@@ -429,6 +554,11 @@ fn listen(
 impl RustBlock {
     pub fn boot() -> Self {
         let mut app = Self::empty();
+        app.splash = Some(SplashUi::new());
+        if app.settings.startup_sound {
+            crate::startup_audio::start();
+        }
+        app.start_hardware_detection();
         let files: Vec<PathBuf> = std::env::args_os()
             .skip(1)
             .map(PathBuf::from)
@@ -444,6 +574,7 @@ impl RustBlock {
     /// State used by tests and by nothing else; no arguments are read.
     pub fn empty() -> Self {
         let settings = Settings::load();
+        let recent_inspected = settings.recent_inspected.clone();
         hf::set_endpoint(&settings.hf_endpoint);
         let mut app = Self {
             tab: Tab::Convert,
@@ -500,12 +631,23 @@ impl RustBlock {
             dl_cancel: Arc::new(AtomicBool::new(false)),
             confirm_requantize: None,
             deploy: None,
+            lora: None,
+            lora_rx: None,
+            lora_worker: None,
             maximized: false,
             window: None,
-            hardware: rustblock_core::detect_hardware(),
+            hardware: Hardware::default(),
             logo: theme::logo_handle(),
             wordmark: theme::wordmark_handle(),
             wordmark_aspect: theme::wordmark_aspect(),
+            splash: None,
+            boot_rx: None,
+            boot_worker: None,
+            inspector_history: Vec::new(),
+            inspector_history_index: 0,
+            inspector_recent: recent_inspected,
+            ternary_blink: false,
+            last_ternary_blink: Instant::now(),
         };
         app.log(
             LogLevel::Info,
@@ -535,12 +677,19 @@ impl RustBlock {
             .count()
     }
 
+    pub fn in_progress_download(&self, repo: &str, file: &str) -> Option<&DownloadUi> {
+        self.downloads.iter().find(|download| {
+            download.repo == repo && download.file == file && !download.state.is_finished()
+        })
+    }
+
     pub fn busy(&self) -> bool {
         self.is_running()
             || self.hf_busy()
             || self.downloads_busy()
             || self.benchmark.is_some()
             || self.deploy.as_ref().is_some_and(|deploy| deploy.busy)
+            || self.lora_rx.is_some()
             || self.edit_worker.is_some()
     }
 
@@ -573,10 +722,9 @@ impl RustBlock {
     }
 
     pub fn selected_jobs(&self) -> usize {
-        let target = self.settings.target;
         self.jobs
             .iter()
-            .filter(|job| job.analysis.can_target(target))
+            .filter(|job| job.analysis.can_target(job.target))
             .count()
     }
 
@@ -607,16 +755,124 @@ impl RustBlock {
         }
     }
 
+    // ----- Startup ---------------------------------------------------------
+
+    fn start_hardware_detection(&mut self) {
+        if self.boot_rx.is_some() {
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        self.boot_rx = Some(rx);
+        self.boot_worker = Some(thread::spawn(move || {
+            let _ = tx.send(rustblock_core::detect_hardware());
+        }));
+    }
+
+    fn poll_boot(&mut self) {
+        let mut detected = None;
+        let mut disconnected = false;
+        if let Some(rx) = &self.boot_rx {
+            match rx.try_recv() {
+                Ok(hardware) => detected = Some(hardware),
+                Err(TryRecvError::Empty) => {}
+                Err(TryRecvError::Disconnected) => disconnected = true,
+            }
+        }
+        let Some(hardware) = detected else {
+            if disconnected {
+                self.boot_rx = None;
+                if let Some(worker) = self.boot_worker.take() {
+                    let _ = worker.join();
+                }
+                if let Some(splash) = &mut self.splash {
+                    splash.hardware_ready = true;
+                }
+            }
+            return;
+        };
+        self.hardware = hardware;
+        self.boot_rx = None;
+        if let Some(worker) = self.boot_worker.take() {
+            let _ = worker.join();
+        }
+        if let Some(splash) = &mut self.splash {
+            splash.hardware_ready = true;
+        }
+        self.log(
+            LogLevel::Info,
+            format!(
+                "Hardware ready: {} RAM, {}.",
+                hardware
+                    .ram_bytes
+                    .map(human_bytes)
+                    .unwrap_or_else(|| "RAM unknown".to_string()),
+                hardware
+                    .vram_bytes
+                    .map(|bytes| format!("{} VRAM", human_bytes(bytes)))
+                    .unwrap_or_else(|| "no NVIDIA GPU detected".to_string())
+            ),
+        );
+    }
+
+    fn advance_splash(&mut self) {
+        let Some(splash) = &mut self.splash else {
+            return;
+        };
+        let now = Instant::now();
+        let delta = now.saturating_duration_since(splash.last_tick);
+        splash.last_tick = now;
+        if !splash.frames.is_empty() {
+            splash.frame_elapsed += delta;
+            let mut guard = 0;
+            while splash.frame_elapsed >= splash.frames[splash.frame].1 && guard < 240 {
+                splash.frame_elapsed -= splash.frames[splash.frame].1;
+                splash.frame = (splash.frame + 1) % splash.frames.len();
+                guard += 1;
+            }
+        }
+        let elapsed = now.saturating_duration_since(splash.started);
+        let ready = splash.hardware_ready;
+        if elapsed >= SPLASH_MIN && (ready || elapsed >= SPLASH_MAX) {
+            self.splash = None;
+            crate::startup_audio::stop();
+        }
+    }
+
+    fn has_prism_ternary_jobs(&self) -> bool {
+        self.jobs.iter().any(|job| {
+            job.analysis.is_prism_ternary()
+                && !matches!(
+                    job.status,
+                    JobStatus::Done { .. } | JobStatus::Verified { .. } | JobStatus::Failed(_)
+                )
+        })
+    }
+
+    fn tick_ternary_blink(&mut self) {
+        if !self.has_prism_ternary_jobs() {
+            self.ternary_blink = false;
+            return;
+        }
+        if self.last_ternary_blink.elapsed() >= Duration::from_millis(550) {
+            self.ternary_blink = !self.ternary_blink;
+            self.last_ternary_blink = Instant::now();
+        }
+    }
+
     // ----- Update ----------------------------------------------------------
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::Tick => {
+                self.poll_boot();
+                self.advance_splash();
+                self.tick_ternary_blink();
                 self.poll_worker();
                 self.poll_hf();
                 self.poll_downloads();
                 self.poll_benchmark();
                 self.poll_deploy();
+                self.poll_lora();
                 self.poll_edit();
                 self.poll_update();
                 if let Some(path) = self.update.pending_install.take() {
@@ -713,6 +969,17 @@ impl RustBlock {
                 self.settings.confirm_requantize = value;
                 self.settings.save();
             }
+            Message::SetStartupSound(value) => {
+                self.settings.startup_sound = value;
+                self.settings.save();
+                if self.splash.is_some() {
+                    if value {
+                        crate::startup_audio::start();
+                    } else {
+                        crate::startup_audio::stop();
+                    }
+                }
+            }
             Message::HfEndpointChanged(value) => {
                 self.settings.hf_endpoint = value;
                 self.settings.save();
@@ -738,18 +1005,30 @@ impl RustBlock {
             }
             Message::ResetSettings => {
                 self.settings = Settings::default();
+                self.inspector_recent.clear();
                 self.settings.save();
                 hf::set_endpoint(&self.settings.hf_endpoint);
+                if self.splash.is_some() && self.settings.startup_sound {
+                    crate::startup_audio::start();
+                } else {
+                    crate::startup_audio::stop();
+                }
             }
             Message::Browse => self.browse(),
             Message::FilesDropped(path) => {
                 let is_gguf = path
                     .extension()
                     .is_some_and(|ext| ext.eq_ignore_ascii_case("gguf"));
-                if self.tab == Tab::Inspector && is_gguf {
-                    self.inspector_input = path.display().to_string();
-                    self.inspector_path = Some(path);
-                    self.inspector_refresh();
+                if path.is_dir() && path.join("adapter_config.json").is_file() {
+                    let base = self
+                        .jobs
+                        .iter()
+                        .find(|job| job.analysis.can_target(Target::F16))
+                        .or_else(|| self.jobs.iter().find(|job| !job.analysis.lora))
+                        .map(|job| job.input.clone());
+                    self.lora = Some(LoraUi::new(Some(path), base));
+                } else if self.tab == Tab::Inspector && is_gguf {
+                    self.inspector_visit(path);
                 } else {
                     self.add_paths(vec![path]);
                 }
@@ -796,6 +1075,19 @@ impl RustBlock {
                     self.sync_job_targets();
                 }
             }
+            Message::SetJobTarget(id, target) => {
+                if !self.is_running() {
+                    if let Some(job) = self.jobs.iter_mut().find(|job| job.id == id) {
+                        if job.analysis.can_target(target) {
+                            job.target = target;
+                            job.custom_target = true;
+                            if matches!(job.status, JobStatus::Done { .. }) {
+                                job.status = JobStatus::Ready;
+                            }
+                        }
+                    }
+                }
+            }
             Message::SetVerify(mode) => {
                 if !self.is_running() {
                     self.settings.verify = mode;
@@ -821,16 +1113,131 @@ impl RustBlock {
             }
             Message::SuggestTarget => self.suggest_target(),
             Message::Benchmark => self.start_benchmark(),
+            Message::OpenLora => {
+                if !self.is_running() {
+                    let base = self
+                        .jobs
+                        .iter()
+                        .find(|job| job.analysis.can_target(Target::F16))
+                        .or_else(|| self.jobs.iter().find(|job| !job.analysis.lora))
+                        .map(|job| job.input.clone());
+                    self.lora = Some(LoraUi::new(None, base));
+                }
+            }
+            Message::LoraAdapterChanged(value) => {
+                if let Some(lora) = &mut self.lora {
+                    lora.adapter = value;
+                    lora.message = None;
+                    lora.error = None;
+                }
+            }
+            Message::LoraBaseChanged(value) => {
+                if let Some(lora) = &mut self.lora {
+                    lora.base = value;
+                    if lora.output_auto || lora.output.is_empty() {
+                        lora.output = if lora.base.trim().is_empty() {
+                            String::new()
+                        } else {
+                            default_lora_output(Path::new(lora.base.trim()))
+                                .display()
+                                .to_string()
+                        };
+                    }
+                    lora.message = None;
+                    lora.error = None;
+                }
+            }
+            Message::LoraOutputChanged(value) => {
+                if let Some(lora) = &mut self.lora {
+                    lora.output = value;
+                    lora.output_auto = false;
+                    lora.message = None;
+                    lora.error = None;
+                }
+            }
+            Message::LoraScaleChanged(value) => {
+                if let Some(lora) = &mut self.lora {
+                    lora.scale = value;
+                    lora.message = None;
+                    lora.error = None;
+                }
+            }
+            Message::LoraPickAdapter => {
+                if let Some(path) = file_dialog()
+                    .add_filter("LoRA adapter", &["gguf", "safetensors"])
+                    .pick_file()
+                {
+                    if let Some(lora) = &mut self.lora {
+                        lora.adapter = path.display().to_string();
+                        lora.message = None;
+                        lora.error = None;
+                    }
+                }
+            }
+            Message::LoraPickAdapterFolder => {
+                if let Some(path) = pick_folder("PEFT LoRA folder") {
+                    if let Some(lora) = &mut self.lora {
+                        lora.adapter = path.display().to_string();
+                        lora.message = None;
+                        lora.error = None;
+                    }
+                }
+            }
+            Message::LoraPickBase => {
+                if let Some(path) = file_dialog()
+                    .add_filter("GGUF base model", &["gguf"])
+                    .pick_file()
+                {
+                    if let Some(lora) = &mut self.lora {
+                        lora.base = path.display().to_string();
+                        if lora.output_auto || lora.output.is_empty() {
+                            lora.output = default_lora_output(&path).display().to_string();
+                        }
+                        lora.message = None;
+                        lora.error = None;
+                    }
+                }
+            }
+            Message::LoraPickOutput => {
+                if let Some(lora) = &self.lora {
+                    let mut dialog = file_dialog().add_filter("GGUF model", &["gguf"]);
+                    if !lora.output.trim().is_empty() {
+                        let path = Path::new(lora.output.trim());
+                        if let Some(name) = path.file_name() {
+                            dialog = dialog.set_file_name(name.to_string_lossy());
+                        }
+                        if let Some(parent) = path.parent() {
+                            dialog = dialog.set_directory(parent);
+                        }
+                    }
+                    if let Some(path) = dialog.save_file() {
+                        if let Some(lora) = &mut self.lora {
+                            lora.output = path.display().to_string();
+                            lora.output_auto = false;
+                            lora.message = None;
+                            lora.error = None;
+                        }
+                    }
+                }
+            }
+            Message::LoraApply => self.apply_lora(),
+            Message::LoraClose => {
+                if !self.lora.as_ref().is_some_and(|lora| lora.busy) {
+                    self.lora = None;
+                }
+            }
             Message::InspectorOpen => self.inspector_open(),
             Message::InspectorRefresh => self.inspector_refresh(),
             Message::InspectorPathChanged(value) => self.inspector_input = value,
             Message::InspectorLoad => {
                 let text = self.inspector_input.trim().to_string();
                 if !text.is_empty() {
-                    self.inspector_path = Some(PathBuf::from(text));
-                    self.inspector_refresh();
+                    self.inspector_visit(PathBuf::from(text));
                 }
             }
+            Message::InspectorBack => self.inspector_back(),
+            Message::InspectorForward => self.inspector_forward(),
+            Message::InspectorOpenRecent(path) => self.inspector_visit(path),
             Message::InspectorFilterChanged(value) => {
                 self.inspector_filter = value;
                 let selected_visible = self
@@ -855,9 +1262,8 @@ impl RustBlock {
             Message::InspectorEditOutput(value) => self.inspector_output = value,
             Message::InspectorWriteBlock => self.write_block(),
             Message::InspectPath(path) => {
-                self.inspector_path = Some(path);
                 self.tab = Tab::Inspector;
-                self.inspector_refresh();
+                self.inspector_visit(path);
             }
             Message::Deploy(path) => self.deploy = Some(DeployUi::new(path)),
             Message::DeployNow(path, runtime) => {
@@ -912,11 +1318,57 @@ impl RustBlock {
                 };
                 self.start_download(repo, file);
             }
+            Message::PauseDownload(id) => {
+                let mut paused_name = None;
+                if let Some(download) = self
+                    .downloads
+                    .iter_mut()
+                    .find(|download| download.id == id && download.state == DownloadState::Running)
+                {
+                    download.pause.store(true, Ordering::Relaxed);
+                    download.state = DownloadState::Paused;
+                    download.speed = 0.0;
+                    paused_name = Some(download.file_name());
+                }
+                if let Some(name) = paused_name {
+                    self.log(LogLevel::Info, format!("Paused {name}."));
+                }
+            }
+            Message::ResumeDownload(id) => {
+                let mut resume_worker = false;
+                let mut resumed_name = None;
+                if let Some(download) = self
+                    .downloads
+                    .iter_mut()
+                    .find(|download| download.id == id && download.state == DownloadState::Paused)
+                {
+                    download.pause.store(false, Ordering::Relaxed);
+                    if self.dl_worker.is_some() {
+                        download.state = DownloadState::Running;
+                        resumed_name = Some(download.file_name());
+                    } else {
+                        download.state = DownloadState::Queued;
+                        resume_worker = true;
+                    }
+                }
+                if let Some(name) = resumed_name {
+                    self.log(LogLevel::Info, format!("Resumed {name}."));
+                }
+                if resume_worker {
+                    self.start_next_download();
+                }
+            }
             Message::CancelDownload(id) => {
                 if let Some(download) = self.downloads.iter_mut().find(|download| download.id == id)
                 {
                     match download.state {
                         DownloadState::Running => {
+                            self.dl_cancel.store(true, Ordering::Relaxed);
+                        }
+                        DownloadState::Paused => {
+                            download.pause.store(false, Ordering::Relaxed);
+                            download.state = DownloadState::Cancelled;
+                            download.error = Some("Cancelled while paused.".to_string());
                             self.dl_cancel.store(true, Ordering::Relaxed);
                         }
                         DownloadState::Queued => {
@@ -939,11 +1391,13 @@ impl RustBlock {
             }
             Message::OpenUrl(url) => open_url(&url),
             Message::DismissDownload(id) => {
-                if !self
-                    .downloads
-                    .iter()
-                    .any(|download| download.id == id && download.state == DownloadState::Running)
-                {
+                if !self.downloads.iter().any(|download| {
+                    download.id == id
+                        && matches!(
+                            download.state,
+                            DownloadState::Running | DownloadState::Paused
+                        )
+                }) {
                     self.downloads.retain(|download| download.id != id);
                 }
             }
@@ -987,9 +1441,14 @@ impl RustBlock {
             iced::event::listen_with(listen),
             iced::window::open_events().map(Message::WindowOpened),
         ];
-        if self.busy() || self.update.rx.is_some() {
+        if self.busy()
+            || self.update.rx.is_some()
+            || self.splash.is_some()
+            || self.has_prism_ternary_jobs()
+        {
+            let interval = if self.splash.is_some() { 70 } else { 120 };
             subscriptions
-                .push(iced::time::every(Duration::from_millis(120)).map(|_| Message::Tick));
+                .push(iced::time::every(Duration::from_millis(interval)).map(|_| Message::Tick));
         }
         Subscription::batch(subscriptions)
     }
@@ -999,9 +1458,19 @@ impl RustBlock {
     fn sync_job_targets(&mut self) {
         let target = self.settings.target;
         for job in &mut self.jobs {
-            if job.analysis.can_target(target) {
-                job.target = target;
+            if job.analysis.is_prism_ternary() {
+                job.target = Target::Reblock;
+                job.custom_target = false;
+                continue;
             }
+            if job.custom_target || matches!(job.status, JobStatus::Done { .. }) {
+                continue;
+            }
+            job.target = if job.analysis.can_target(target) {
+                target
+            } else {
+                job.analysis.default_target()
+            };
         }
     }
 
@@ -1026,6 +1495,41 @@ impl RustBlock {
                 continue;
             }
             let analysis = analyze(&path, self.hardware);
+            if analysis.adapter && !analysis.lora {
+                self.log(
+                    LogLevel::Error,
+                    format!(
+                        "{} is a GGUF adapter, but not a LoRA adapter. Only LoRA adapters can be merged here.",
+                        file_name_of(&path)
+                    ),
+                );
+                continue;
+            }
+            if analysis.lora {
+                self.log(
+                    LogLevel::Info,
+                    format!(
+                        "{} is a LoRA adapter. Choose its base model to merge it; it is not queued as a standalone model.",
+                        file_name_of(&path)
+                    ),
+                );
+                if self.lora.as_ref().is_some_and(|lora| lora.busy) {
+                    self.log(
+                        LogLevel::Warn,
+                        "A LoRA merge is already running; close it before opening another adapter."
+                            .to_string(),
+                    );
+                } else {
+                    let base = self
+                        .jobs
+                        .iter()
+                        .find(|job| job.analysis.can_target(Target::F16))
+                        .or_else(|| self.jobs.iter().find(|job| !job.analysis.lora))
+                        .map(|job| job.input.clone());
+                    self.lora = Some(LoraUi::new(Some(path), base));
+                }
+                continue;
+            }
             if let Some(error) = &analysis.error {
                 self.log(
                     LogLevel::Error,
@@ -1042,7 +1546,8 @@ impl RustBlock {
                         ),
                     );
                 }
-                if (analysis.is_quantized() && analysis.kind != FileKind::Pq2)
+                if (analysis.is_quantized()
+                    && !matches!(analysis.kind, FileKind::Pq2 | FileKind::Ptq1))
                     || path
                         .file_name()
                         .is_some_and(|name| looks_quantized_name(&name.to_string_lossy()))
@@ -1056,14 +1561,13 @@ impl RustBlock {
                     );
                 }
             }
-            let target = if analysis.can_target(self.settings.target) {
+            let target = if analysis.is_prism_ternary() {
+                Target::Reblock
+            } else if analysis.can_target(self.settings.target) {
                 self.settings.target
             } else {
                 analysis.default_target()
             };
-            if !analysis.can_target(self.settings.target) {
-                self.settings.target = target;
-            }
             let status = if let Some(error) = &analysis.error {
                 JobStatus::Failed(error.clone())
             } else {
@@ -1077,6 +1581,7 @@ impl RustBlock {
                 analysis,
                 status,
                 target,
+                custom_target: false,
             });
         }
     }
@@ -1195,7 +1700,8 @@ impl RustBlock {
                 self.log(
                     LogLevel::Ok,
                     format!(
-                        "Converted {name} to {} ({} -> {}) in {}",
+                        "{} {name} to {} ({} -> {}) in {}",
+                        target.operation().past(),
                         target.short(),
                         human_bytes(old),
                         human_bytes(new),
@@ -1266,7 +1772,7 @@ impl RustBlock {
                     format!(
                         "{} finished: {} succeeded, {} failed, {}",
                         if kind == WorkKind::Convert {
-                            "Conversion"
+                            "Batch"
                         } else {
                             "Verification"
                         },
@@ -1294,20 +1800,19 @@ impl RustBlock {
     }
 
     fn requantize_needed(&self) -> bool {
-        let target = self.settings.target;
-        target != Target::Reblock
-            && target.is_quantized()
-            && self
-                .jobs
-                .iter()
-                .any(|job| job.analysis.is_quantized() && job.analysis.can_target(target))
+        self.jobs.iter().any(|job| {
+            let target = job.target;
+            target != Target::Reblock
+                && target.is_quantized()
+                && job.analysis.is_quantized()
+                && job.analysis.can_target(target)
+        })
     }
 
     fn launch(&mut self, kind: WorkKind, allow_requantize: bool) {
         if self.is_running() {
             return;
         }
-        let target = self.settings.target;
         let overwrite = self.settings.overwrite;
         let verify_setting = self.settings.verify;
         let output_mode = self.settings.output_mode.clone();
@@ -1315,6 +1820,7 @@ impl RustBlock {
         let mut used_outputs: HashMap<String, u64> = HashMap::new();
         let mut notes: Vec<(LogLevel, String)> = Vec::new();
         for job in &mut self.jobs {
+            let target = job.target;
             let eligible = if kind == WorkKind::Convert {
                 job.analysis.can_target(target)
             } else {
@@ -1366,7 +1872,6 @@ impl RustBlock {
                     continue;
                 }
             }
-            job.target = target;
             job.status = JobStatus::Running(RunState::new(job.analysis.file_len.max(1)));
             items.push(WorkItem {
                 id: job.id,
@@ -1389,10 +1894,8 @@ impl RustBlock {
         if items.is_empty() {
             self.log(
                 LogLevel::Info,
-                format!(
-                    "Nothing to convert to {}. Add a compatible file or choose another target.",
-                    target.short()
-                ),
+                "Nothing to run. Add a compatible file or choose a target for each file."
+                    .to_string(),
             );
             return;
         }
@@ -1408,10 +1911,7 @@ impl RustBlock {
         self.log(
             LogLevel::Info,
             if kind == WorkKind::Convert {
-                format!(
-                    "Starting conversion of {total} file(s) to {}...",
-                    target.short()
-                )
+                format!("Starting batch of {total} file(s)...")
             } else {
                 format!("Starting verification of {total} file(s)...")
             },
@@ -1600,14 +2100,251 @@ impl RustBlock {
         }
     }
 
+    fn apply_lora(&mut self) {
+        if self.is_running() {
+            if let Some(lora) = &mut self.lora {
+                lora.error = Some("Wait for the current conversion batch to finish.".to_string());
+            }
+            return;
+        }
+        let Some(lora) = &self.lora else {
+            return;
+        };
+        if lora.busy {
+            return;
+        }
+        let adapter_text = lora.adapter.trim().to_string();
+        let base_text = lora.base.trim().to_string();
+        let mut output_text = lora.output.trim().to_string();
+        let scale_text = lora.scale.trim().to_string();
+        let failure = if adapter_text.is_empty() {
+            Some("Choose a GGUF LoRA or a PEFT adapter.".to_string())
+        } else if base_text.is_empty() {
+            Some("Choose the base model the adapter was trained on.".to_string())
+        } else {
+            None
+        };
+        if let Some(error) = failure {
+            if let Some(lora) = &mut self.lora {
+                lora.error = Some(error);
+            }
+            return;
+        }
+        let adapter = PathBuf::from(adapter_text);
+        let base = PathBuf::from(base_text);
+        if !adapter.exists() {
+            if let Some(lora) = &mut self.lora {
+                lora.error = Some(format!("Adapter not found: {}", adapter.display()));
+            }
+            return;
+        }
+        if adapter.is_dir() {
+            let has_config = adapter.join("adapter_config.json").is_file();
+            let has_weights = std::fs::read_dir(&adapter).is_ok_and(|entries| {
+                entries.filter_map(Result::ok).any(|entry| {
+                    entry
+                        .path()
+                        .extension()
+                        .is_some_and(|extension| extension.eq_ignore_ascii_case("safetensors"))
+                })
+            });
+            if !has_config || !has_weights {
+                if let Some(lora) = &mut self.lora {
+                    lora.error = Some(
+                        "A PEFT folder needs adapter_config.json and a .safetensors file."
+                            .to_string(),
+                    );
+                }
+                return;
+            }
+        } else if !adapter.extension().is_some_and(|extension| {
+            extension.eq_ignore_ascii_case("gguf") || extension.eq_ignore_ascii_case("safetensors")
+        }) {
+            if let Some(lora) = &mut self.lora {
+                lora.error = Some("Choose a .gguf, .safetensors or PEFT folder.".to_string());
+            }
+            return;
+        }
+        if !base.is_file() {
+            if let Some(lora) = &mut self.lora {
+                lora.error = Some(format!("Base model not found: {}", base.display()));
+            }
+            return;
+        }
+        if output_text.is_empty() {
+            output_text = default_lora_output(&base).display().to_string();
+        }
+        let output = PathBuf::from(output_text);
+        if output.exists() && !self.settings.overwrite {
+            if let Some(lora) = &mut self.lora {
+                lora.error = Some(
+                    "Output already exists. Enable Overwrite or choose another name.".to_string(),
+                );
+            }
+            return;
+        }
+        let Ok(scale) = scale_text.parse::<f32>() else {
+            if let Some(lora) = &mut self.lora {
+                lora.error = Some("Scale must be a number, for example 1.0.".to_string());
+            }
+            return;
+        };
+        if !scale.is_finite() {
+            if let Some(lora) = &mut self.lora {
+                lora.error = Some("Scale must be a finite number.".to_string());
+            }
+            return;
+        }
+
+        let force = self.settings.overwrite;
+        let (tx, rx) = mpsc::channel();
+        self.lora_rx = Some(rx);
+        if let Some(lora) = &mut self.lora {
+            lora.busy = true;
+            lora.error = None;
+            lora.message = Some("Merging with llama-export-lora…".to_string());
+        }
+        self.log(
+            LogLevel::Info,
+            format!(
+                "LoRA merge: llama-export-lora -m {} --lora {} (scale {scale}) -o {}",
+                base.display(),
+                adapter.display(),
+                output.display()
+            ),
+        );
+        self.lora_worker = Some(thread::spawn(move || {
+            let event = match merge_lora(&base, &adapter, &output, scale, force) {
+                Ok(report) => LoraEvent::Done(report),
+                Err(error) => LoraEvent::Failed(error.to_string()),
+            };
+            let _ = tx.send(event);
+        }));
+    }
+
+    fn poll_lora(&mut self) {
+        let mut event = None;
+        let mut disconnected = false;
+        if let Some(rx) = &self.lora_rx {
+            match rx.try_recv() {
+                Ok(value) => event = Some(value),
+                Err(TryRecvError::Empty) => {}
+                Err(TryRecvError::Disconnected) => disconnected = true,
+            }
+        }
+        if let Some(event) = event {
+            self.lora_rx = None;
+            if let Some(handle) = self.lora_worker.take() {
+                let _ = handle.join();
+            }
+            match event {
+                LoraEvent::Done(report) => {
+                    let message = format!(
+                        "Merged {} into {} → {} ({}).",
+                        file_name_of(&report.adapter),
+                        file_name_of(&report.base),
+                        report.output.display(),
+                        human_bytes(report.bytes)
+                    );
+                    if let Some(lora) = &mut self.lora {
+                        lora.busy = false;
+                        lora.output = report.output.display().to_string();
+                        lora.output_auto = false;
+                        lora.message = Some(message.clone());
+                        lora.error = None;
+                    }
+                    self.log(LogLevel::Ok, message);
+                }
+                LoraEvent::Failed(error) => {
+                    if let Some(lora) = &mut self.lora {
+                        lora.busy = false;
+                        lora.message = None;
+                        lora.error = Some(error.clone());
+                    }
+                    self.log(LogLevel::Error, format!("LoRA merge failed: {error}"));
+                }
+            }
+        } else if disconnected && self.lora_rx.is_some() {
+            self.lora_rx = None;
+            if let Some(handle) = self.lora_worker.take() {
+                let _ = handle.join();
+            }
+            if let Some(lora) = &mut self.lora {
+                lora.busy = false;
+                lora.error = Some("The LoRA merge worker stopped unexpectedly.".to_string());
+            }
+        }
+    }
+
     fn inspector_open(&mut self) {
         if let Some(path) = file_dialog()
             .add_filter("GGUF model", &["gguf"])
             .pick_file()
         {
-            self.inspector_path = Some(path);
-            self.inspector_refresh();
+            self.inspector_visit(path);
         }
+    }
+
+    fn inspector_visit(&mut self, path: PathBuf) {
+        if self.inspector.is_some()
+            && self
+                .inspector_history
+                .get(self.inspector_history_index)
+                .is_some_and(|current| path_key(current) == path_key(&path))
+        {
+            return;
+        }
+        self.inspector_path = Some(path.clone());
+        self.inspector_input = path.display().to_string();
+        self.inspector_refresh();
+        if self.inspector.is_none() {
+            return;
+        }
+        let same = self
+            .inspector_history
+            .get(self.inspector_history_index)
+            .is_some_and(|current| path_key(current) == path_key(&path));
+        if !same {
+            self.inspector_history
+                .truncate(self.inspector_history_index + 1);
+            self.inspector_history.push(path.clone());
+            self.inspector_history_index = self.inspector_history.len() - 1;
+        }
+        self.inspector_recent
+            .retain(|old| path_key(old) != path_key(&path));
+        self.inspector_recent.insert(0, path);
+        self.inspector_recent.truncate(8);
+        self.settings.recent_inspected = self.inspector_recent.clone();
+        self.settings.save();
+    }
+
+    fn inspector_back(&mut self) {
+        if self.inspector_history_index == 0 {
+            return;
+        }
+        self.inspector_history_index -= 1;
+        self.inspector_show_history();
+    }
+
+    fn inspector_forward(&mut self) {
+        if self.inspector_history_index + 1 >= self.inspector_history.len() {
+            return;
+        }
+        self.inspector_history_index += 1;
+        self.inspector_show_history();
+    }
+
+    fn inspector_show_history(&mut self) {
+        let Some(path) = self
+            .inspector_history
+            .get(self.inspector_history_index)
+            .cloned()
+        else {
+            return;
+        };
+        self.inspector_path = Some(path.clone());
+        self.inspector_input = path.display().to_string();
+        self.inspector_refresh();
     }
 
     fn inspector_refresh(&mut self) {
@@ -1839,12 +2576,12 @@ impl RustBlock {
             .max_by_key(|job| job.analysis.file_len)
             .cloned();
         if let Some(job) = largest {
-            if job.analysis.kind == FileKind::Pq2 {
+            if matches!(job.analysis.kind, FileKind::Pq2 | FileKind::Ptq1) {
                 self.settings.target = Target::Reblock;
                 self.log(
                     LogLevel::Info,
                     format!(
-                        "{} is PQ2_0: the lossless Q2_0 reblock is the safe choice.",
+                        "{} is Prism ternary: the lossless Q2_0 reblock is the safe choice.",
                         job.file_name()
                     ),
                 );
@@ -2108,6 +2845,18 @@ impl RustBlock {
             Source::HuggingFace => self.selected_sha.clone(),
             Source::ModelScope => "master".to_string(),
         };
+        if self.downloads.iter().any(|download| {
+            download.source == source
+                && download.repo == repo
+                && download.file == file.path
+                && !download.state.is_finished()
+        }) {
+            self.log(
+                LogLevel::Info,
+                format!("{} is already in the download list.", file.path),
+            );
+            return;
+        }
         let id = self.next_download_id;
         self.next_download_id += 1;
         self.downloads.push(DownloadUi {
@@ -2120,12 +2869,17 @@ impl RustBlock {
             done: 0,
             total: file.size,
             speed: 0.0,
-            quantized: !projector && looks_quantized_name(&file.path),
+            quantized: !projector
+                && !looks_prism_ternary_name(&file.path)
+                && looks_quantized_name(&file.path),
             projector,
+            lora: file.lora,
             path: None,
+            warning: None,
             error: None,
             verifying: false,
             state: DownloadState::Queued,
+            pause: Arc::new(AtomicBool::new(false)),
         });
         self.log(
             LogLevel::Info,
@@ -2151,7 +2905,7 @@ impl RustBlock {
             return;
         };
         let dest = self.settings.download_dir.clone();
-        let (source, repo, file, revision, sha) = {
+        let (source, repo, file, revision, sha, pause) = {
             let item = &mut self.downloads[index];
             item.state = DownloadState::Running;
             item.done = 0;
@@ -2164,6 +2918,7 @@ impl RustBlock {
                 item.file.clone(),
                 item.revision.clone(),
                 item.expected_sha.clone(),
+                item.pause.clone(),
             )
         };
         let verify = self.settings.verify_downloads;
@@ -2183,6 +2938,7 @@ impl RustBlock {
                 sha.as_deref(),
                 verify,
                 &cancel,
+                Some(pause),
                 &tx,
             );
             if let Err(error) = result {
@@ -2197,6 +2953,17 @@ impl RustBlock {
         self.downloads
             .iter_mut()
             .find(|download| download.state == DownloadState::Running)
+    }
+
+    /// Completion can arrive just after the user paused the final protocol
+    /// step, so the terminal event must still find the paused card.
+    fn active_or_paused_download_mut(&mut self) -> Option<&mut DownloadUi> {
+        self.downloads.iter_mut().find(|download| {
+            matches!(
+                download.state,
+                DownloadState::Running | DownloadState::Paused
+            )
+        })
     }
 
     fn poll_downloads(&mut self) {
@@ -2247,14 +3014,18 @@ impl RustBlock {
                     file,
                     path,
                     projector,
+                    warning,
+                    ternary,
                 } => {
                     let quantized = self
-                        .active_download_mut()
+                        .active_or_paused_download_mut()
                         .map(|download| {
                             download.path = Some(path.clone());
                             download.done = download.total;
                             download.verifying = false;
                             download.state = DownloadState::Done;
+                            download.warning = warning.clone();
+                            download.quantized = download.quantized && !ternary;
                             download.quantized
                         })
                         .unwrap_or(false);
@@ -2271,11 +3042,13 @@ impl RustBlock {
                             LogLevel::Ok,
                             format!("Downloaded {repo}/{file} to {}.", path.display()),
                         );
-                        if quantized {
+                        if let Some(warning) = warning {
+                            self.log(LogLevel::Warn, format!("{file}: {warning}"));
+                        } else if quantized {
                             self.log(
                                 LogLevel::Warn,
                                 format!(
-                                    "{file} is already quantized. Converting it again cannot recover the original precision; use a virgin F16/BF16 model if available."
+                                    "{file} is already quantized. Compressing it again cannot recover the original precision; use a virgin F16/BF16 model if available."
                                 ),
                             );
                         }
@@ -2291,7 +3064,7 @@ impl RustBlock {
                     }
                 }
                 HfEvent::DownloadFailed { repo, file, error } => {
-                    if let Some(download) = self.active_download_mut() {
+                    if let Some(download) = self.active_or_paused_download_mut() {
                         download.state = DownloadState::Failed;
                         download.error = Some(error.clone());
                     }
@@ -2475,15 +3248,15 @@ pub fn open_folder(path: &Path) {
     };
     #[cfg(target_os = "windows")]
     {
-        let _ = Command::new("explorer").arg(target).spawn();
+        let _ = hidden_command("explorer").arg(target).spawn();
     }
     #[cfg(target_os = "macos")]
     {
-        let _ = Command::new("open").arg(target).spawn();
+        let _ = hidden_command("open").arg(target).spawn();
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
-        let _ = Command::new("xdg-open").arg(target).spawn();
+        let _ = hidden_command("xdg-open").arg(target).spawn();
     }
     #[cfg(not(any(windows, unix)))]
     {
@@ -2494,15 +3267,15 @@ pub fn open_folder(path: &Path) {
 pub fn open_url(url: &str) {
     #[cfg(target_os = "windows")]
     {
-        let _ = Command::new("cmd").args(["/C", "start", "", url]).spawn();
+        let _ = hidden_command("cmd").args(["/C", "start", "", url]).spawn();
     }
     #[cfg(target_os = "macos")]
     {
-        let _ = Command::new("open").arg(url).spawn();
+        let _ = hidden_command("open").arg(url).spawn();
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
-        let _ = Command::new("xdg-open").arg(url).spawn();
+        let _ = hidden_command("xdg-open").arg(url).spawn();
     }
     #[cfg(not(any(windows, unix)))]
     {
@@ -2539,13 +3312,6 @@ pub fn short_date(date: &str) -> String {
 
 /// Same constants as the egui build so the estimate keeps its meaning.
 pub const OVERHEAD_BYTES: u64 = 512 * 1024 * 1024;
-
-/// Hardware detection is slow on Windows (PowerShell and `nvidia-smi`), so the
-/// Discover list reuses one detection per process.
-pub fn detected_hardware() -> Hardware {
-    static HARDWARE: std::sync::OnceLock<Hardware> = std::sync::OnceLock::new();
-    *HARDWARE.get_or_init(rustblock_core::detect_hardware)
-}
 
 /// Fit verdict available before a download. Only the published weight size is
 /// known, so the KV cache is excluded and the tooltip says so instead of
@@ -2625,11 +3391,81 @@ mod tests {
     }
 
     #[test]
+    fn a_manual_target_survives_a_default_format_change() {
+        let analysis = crate::model::Analysis {
+            version: 3,
+            file_len: 1,
+            alignment: 32,
+            tensors: 1,
+            pq2: 0,
+            ptq1: 0,
+            types: Vec::new(),
+            supported: true,
+            kind: FileKind::Float,
+            lora: false,
+            adapter: false,
+            fit: None,
+            error: None,
+        };
+        let mut app = RustBlock::empty();
+        app.settings.target = Target::F16;
+        app.jobs.push(Job {
+            id: 1,
+            input: PathBuf::from("model.gguf"),
+            analysis,
+            status: JobStatus::Ready,
+            target: Target::F16,
+            custom_target: false,
+        });
+
+        let _ = app.update(Message::SetJobTarget(1, Target::Q4KM));
+        assert_eq!(app.jobs[0].target, Target::Q4KM);
+        assert!(app.jobs[0].custom_target);
+
+        let _ = app.update(Message::SetTarget(Target::Q8_0));
+        assert_eq!(app.jobs[0].target, Target::Q4KM);
+        assert_eq!(app.settings.target, Target::Q8_0);
+    }
+
+    #[test]
     fn tab_switch_loads_discover_once() {
         let mut app = RustBlock::empty();
         app.tab = Tab::Convert;
         // Discover selection would start a network search; only the flag is
         // checked here so the test never touches the Hub.
         assert!(!app.discover_loaded);
+    }
+
+    #[test]
+    fn prism_ternary_jobs_are_locked_to_reblock() {
+        let analysis = crate::model::Analysis {
+            version: 3,
+            file_len: 1,
+            alignment: 32,
+            tensors: 1,
+            pq2: 1,
+            ptq1: 0,
+            types: Vec::new(),
+            supported: true,
+            kind: FileKind::Pq2,
+            lora: false,
+            adapter: false,
+            fit: None,
+            error: None,
+        };
+        let mut app = RustBlock::empty();
+        app.settings.target = Target::Q4KM;
+        app.jobs.push(Job {
+            id: 1,
+            input: PathBuf::from("ternary.gguf"),
+            analysis,
+            status: JobStatus::Ready,
+            target: Target::Q4KM,
+            custom_target: true,
+        });
+
+        let _ = app.update(Message::SetTarget(Target::F16));
+        assert_eq!(app.jobs[0].target, Target::Reblock);
+        assert!(!app.jobs[0].custom_target);
     }
 }

@@ -6,7 +6,7 @@
 //! by itself.
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::Output;
 
 use crate::imatrix::find_tool;
 
@@ -65,7 +65,7 @@ pub fn convert_with_hf_script(
     let output = output.to_path_buf();
     let output_arg = output.to_string_lossy().into_owned();
     let input_arg = input_dir.to_string_lossy().into_owned();
-    let status = Command::new(&python)
+    let status = crate::hidden_command(&python)
         .arg(&script)
         .arg(&input_arg)
         .arg("--outfile")

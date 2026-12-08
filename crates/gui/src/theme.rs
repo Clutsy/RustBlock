@@ -6,9 +6,12 @@
 //! radii follow the 6 px widget / 8 px surface grid.
 
 use std::collections::VecDeque;
+use std::io::Cursor;
+use std::time::Duration;
 
 use iced::widget::{button, checkbox, container, progress_bar, scrollable, text_input};
 use iced::{Background, Border, Color, Shadow, Theme};
+use image::AnimationDecoder;
 
 pub const BG: Color = Color::from_rgb(14.0 / 255.0, 16.0 / 255.0, 18.0 / 255.0);
 pub const PANEL: Color = Color::from_rgb(22.0 / 255.0, 25.0 / 255.0, 28.0 / 255.0);
@@ -32,6 +35,7 @@ pub const WELL: Color = Color::from_rgb(10.0 / 255.0, 12.0 / 255.0, 13.0 / 255.0
 
 pub const LOGO_PNG: &[u8] = include_bytes!("../assets/rustblock-logo.png");
 pub const WORDMARK_PNG: &[u8] = include_bytes!("../assets/rustblock-wordmark.png");
+pub const LOADING_GIF: &[u8] = include_bytes!("../assets/loading-screen.gif");
 
 /// Translucent surface used by empty states so the watermark stays visible.
 pub fn translucent(color: Color, alpha: f32) -> Color {
@@ -384,6 +388,45 @@ pub fn wordmark_handle() -> iced::widget::image::Handle {
     iced::widget::image::Handle::from_rgba(width, height, pixels)
 }
 
+/// Decoded frames of the animated loading mark, with the per-frame delay from
+/// the GIF. iced's `image` widget is static, so the app advances the frame on
+/// its own tick and swaps the handle.
+pub fn loading_frames() -> Vec<(iced::widget::image::Handle, Duration)> {
+    let Ok(decoder) = image::codecs::gif::GifDecoder::new(Cursor::new(LOADING_GIF)) else {
+        return Vec::new();
+    };
+    let Ok(frames) = decoder.into_frames().collect_frames() else {
+        return Vec::new();
+    };
+    frames
+        .into_iter()
+        .map(|frame| {
+            let delay = Duration::from(frame.delay());
+            // A zero delay means "as fast as possible" in GIF; keep the mark
+            // readable instead of spinning at the refresh rate.
+            let delay = if delay.is_zero() {
+                Duration::from_millis(80)
+            } else {
+                delay.max(Duration::from_millis(30))
+            };
+            let buffer = frame.into_buffer();
+            let (width, height) = buffer.dimensions();
+            (
+                iced::widget::image::Handle::from_rgba(width, height, buffer.into_raw()),
+                delay,
+            )
+        })
+        .collect()
+}
+
+/// Aspect ratio of the animated loading mark.
+pub fn loading_aspect() -> f32 {
+    match image::load_from_memory(LOADING_GIF) {
+        Ok(decoded) => decoded.width().max(1) as f32 / decoded.height().max(1) as f32,
+        Err(_) => 267.0 / 287.0,
+    }
+}
+
 fn wordmark_rgba() -> Option<(u32, u32, Vec<u8>)> {
     let mut decoded = image::load_from_memory(WORDMARK_PNG).ok()?.to_rgba8();
     clear_connected_border(&mut decoded);
@@ -543,5 +586,14 @@ mod tests {
         let (width, height, pixels) = wordmark_rgba().expect("wordmark must decode");
         assert!(width > 10 && height > 5);
         assert!(pixels.as_chunks::<4>().0.iter().any(|pixel| pixel[3] > 200));
+    }
+
+    #[test]
+    fn loading_gif_decodes_as_an_animation() {
+        let frames = loading_frames();
+        assert!(frames.len() > 1, "the loading screen must animate");
+        assert!(frames.iter().all(|(_, delay)| !delay.is_zero()));
+        let aspect = loading_aspect();
+        assert!((aspect - 267.0 / 287.0).abs() < 0.01, "aspect {aspect}");
     }
 }

@@ -8,6 +8,7 @@ use rustblock_core::{
 };
 
 const PQ2_BLOCK: usize = 34;
+const PTQ1_BLOCK: usize = 28;
 const Q2_BLOCK: usize = 18;
 
 struct TestTensor {
@@ -107,6 +108,47 @@ fn pq2_data() -> Vec<u8> {
     data
 }
 
+fn ptq1_data() -> Vec<u8> {
+    let mut data = Vec::new();
+    for block in 0..2 {
+        for i in 0..24usize {
+            data.push((block * 37 + i * 11) as u8);
+        }
+        for i in 0..2usize {
+            data.push((block * 13 + i * 7) as u8);
+        }
+        // d = 0.5 (f16 bits 0x3800), stored last in PTQ1_0
+        data.extend_from_slice(&0x3800u16.to_le_bytes());
+    }
+    data
+}
+
+fn decode_ptq1(src: &[u8], out: &mut [f32; 128]) {
+    let table = |n: usize, b: u8| -> i8 {
+        let pow = [1u32, 3, 9, 27, 81][n];
+        let q = (b as u32 * pow) & 0xFF;
+        (((q * 3) >> 8) as i32 - 1) as i8
+    };
+    let qs = &src[0..24];
+    let qh = &src[24..26];
+    let d = half::f16::from_bits(u16::from_le_bytes([src[26], src[27]])).to_f32();
+    for n in 0..5 {
+        for m in 0..16 {
+            out[n * 16 + m] = table(n, qs[m]) as f32 * d;
+        }
+    }
+    for n in 0..5 {
+        for m in 0..8 {
+            out[80 + n * 8 + m] = table(n, qs[16 + m]) as f32 * d;
+        }
+    }
+    for n in 0..4 {
+        for h in 0..2 {
+            out[120 + n * 2 + h] = table(n, qh[h]) as f32 * d;
+        }
+    }
+}
+
 fn f32_data() -> Vec<u8> {
     let values = [1.0f32, -2.0, 3.5, 0.0, 0.25, -0.125, 7.0, 42.0];
     values.iter().flat_map(|v| v.to_le_bytes()).collect()
@@ -158,7 +200,7 @@ fn end_to_end_is_lossless_and_preserves_metadata() {
     .unwrap();
 
     assert_eq!(report.tensors_total, 2);
-    assert_eq!(report.tensors_pq2, 1);
+    assert_eq!(report.tensors_ternary, 1);
     assert_eq!(report.new_file_size, fs::metadata(&output).unwrap().len());
     assert_eq!(fs::read(&input).unwrap(), source_before);
 
@@ -211,7 +253,99 @@ fn end_to_end_is_lossless_and_preserves_metadata() {
 }
 
 #[test]
-fn refuses_ptq1() {
+fn ptq1_end_to_end_is_lossless() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("in.gguf");
+    let output = dir.path().join("out.gguf");
+
+    let ptq1 = ptq1_data();
+    let tensors = vec![TestTensor {
+        name: "ternary.weight",
+        dims: vec![256],
+        ty: TY_PTQ1_0,
+        data: ptq1.clone(),
+    }];
+    build_gguf(&input, &tensors, 32, Some(143));
+
+    let report = convert(
+        &input,
+        &output,
+        ConvertOptions {
+            verify: VerifyMode::Full,
+            ..Default::default()
+        },
+        None,
+    )
+    .unwrap();
+
+    assert_eq!(report.tensors_ternary, 1);
+
+    let g = Gguf::open(&output).unwrap();
+    assert_eq!(g.file_type, Some(41));
+    assert_eq!(g.tensors[0].ty, TY_Q2_0);
+    assert_eq!(g.tensors[0].size, Some(4 * Q2_BLOCK as u64));
+
+    let mut file = fs::File::open(&output).unwrap();
+    file.seek(SeekFrom::Start(g.data_start + g.tensors[0].offset))
+        .unwrap();
+    let mut out_data = vec![0u8; g.tensors[0].size.unwrap() as usize];
+    file.read_exact(&mut out_data).unwrap();
+
+    for block in 0..4usize {
+        let mut got = [0f32; 64];
+        decode_codes(
+            &out_data[block * Q2_BLOCK..(block + 1) * Q2_BLOCK],
+            64,
+            &mut got,
+        );
+
+        let src_block = block / 2; // two Q2 blocks per PTQ1 block
+        let mut expected = [0f32; 128];
+        decode_ptq1(
+            &ptq1[src_block * PTQ1_BLOCK..(src_block + 1) * PTQ1_BLOCK],
+            &mut expected,
+        );
+        let base = (block % 2) * 64;
+        for j in 0..64 {
+            assert_eq!(got[j].to_bits(), expected[base + j].to_bits());
+        }
+    }
+}
+
+#[test]
+fn ptq1_reblock_through_transcode_is_lossless() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("in.gguf");
+    let output = dir.path().join("out.gguf");
+    let ptq1 = ptq1_data();
+    let tensors = vec![TestTensor {
+        name: "ternary.weight",
+        dims: vec![256],
+        ty: TY_PTQ1_0,
+        data: ptq1.clone(),
+    }];
+    build_gguf(&input, &tensors, 32, Some(143));
+
+    let report = rustblock_core::transcode(
+        &input,
+        &output,
+        rustblock_core::Target::Reblock,
+        ConvertOptions {
+            verify: VerifyMode::Full,
+            ..Default::default()
+        },
+        None,
+    )
+    .unwrap();
+
+    assert_eq!(report.tensors_ternary, 1);
+    let g = Gguf::open(&output).unwrap();
+    assert_eq!(g.tensors[0].ty, TY_Q2_0);
+    assert_eq!(g.tensors[0].size, Some(4 * Q2_BLOCK as u64));
+}
+
+#[test]
+fn refuses_ptq1_for_native_quantization() {
     let dir = tempfile::tempdir().unwrap();
     let input = dir.path().join("in.gguf");
     let tensors = vec![TestTensor {
@@ -222,9 +356,10 @@ fn refuses_ptq1() {
     }];
     build_gguf(&input, &tensors, 32, Some(141));
 
-    let err = convert(
+    let err = rustblock_core::transcode(
         &input,
         &dir.path().join("out.gguf"),
+        rustblock_core::Target::Q4KM,
         ConvertOptions::default(),
         None,
     )
@@ -233,7 +368,7 @@ fn refuses_ptq1() {
 }
 
 #[test]
-fn refuses_when_no_pq2_tensors() {
+fn refuses_when_no_ternary_tensors() {
     let dir = tempfile::tempdir().unwrap();
     let input = dir.path().join("in.gguf");
     let tensors = vec![TestTensor {

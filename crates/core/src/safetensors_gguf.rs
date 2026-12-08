@@ -650,7 +650,7 @@ fn load_shards(dir: &Path) -> Result<(Vec<Reader>, SourceIndex), ToGgufError> {
     Ok((readers, tensors))
 }
 
-fn map_source_name(name: &str, layers: u64) -> Result<Option<String>, ToGgufError> {
+pub(crate) fn map_source_name(name: &str, layers: u64) -> Result<Option<String>, ToGgufError> {
     if name == "model.rotary_emb.inv_freq"
         || name.ends_with(".self_attn.rotary_emb.inv_freq")
         || name == "model.embed_tokens.weight.1"
@@ -697,6 +697,11 @@ fn map_source_name(name: &str, layers: u64) -> Result<Option<String>, ToGgufErro
         "mlp.gate_proj.weight" => "ffn_gate.weight",
         "mlp.up_proj.weight" => "ffn_up.weight",
         "mlp.down_proj.weight" => "ffn_down.weight",
+        "mlp.gate.weight" | "block_sparse_moe.gate.weight" => "ffn_gate_inp.weight",
+        "mlp.shared_expert.gate_proj.weight" => "ffn_gate_shexp.weight",
+        "mlp.shared_expert.up_proj.weight" => "ffn_up_shexp.weight",
+        "mlp.shared_expert.down_proj.weight" => "ffn_down_shexp.weight",
+        "mlp.shared_expert_gate.weight" => "ffn_gate_inp_shexp.weight",
         "input_layernorm.weight" => "attn_norm.weight",
         "post_attention_layernorm.weight" => "ffn_norm.weight",
         other => {
