@@ -96,18 +96,18 @@ pub fn view<'a>(app: &'a RustBlock) -> El<'a> {
         .into()
 }
 
-/// Full-window startup screen: animated mark, wordmark watermark and the
-/// startup stages. It replaces the chrome until settings/hardware are ready.
+/// Startup screen: a small window with the animated mark and the startup
+/// stages. The workspace window replaces it when loading ends.
 fn splash_view<'a>(app: &'a RustBlock, splash: &'a SplashUi) -> El<'a> {
     let mark: El<'a> = match splash.frames.get(splash.frame) {
         Some((handle, _)) => image(handle.clone())
-            .width(Length::Fixed(178.0))
-            .height(Length::Fixed(178.0 / splash.aspect()))
+            .width(Length::Fixed(150.0))
+            .height(Length::Fixed(150.0 / splash.aspect()))
             .content_fit(ContentFit::Contain)
             .into(),
         None => image(app.logo.clone())
-            .width(Length::Fixed(150.0))
-            .height(Length::Fixed(150.0))
+            .width(Length::Fixed(128.0))
+            .height(Length::Fixed(128.0))
             .content_fit(ContentFit::Contain)
             .opacity(0.9_f32)
             .into(),
@@ -126,33 +126,20 @@ fn splash_view<'a>(app: &'a RustBlock, splash: &'a SplashUi) -> El<'a> {
         "Detecting RAM and video memory · checking for updates"
     };
 
-    let watermark: El<'a> = container(
-        image(app.wordmark.clone())
-            .width(Length::Fixed(760.0))
-            .height(Length::Fixed(760.0 / app.wordmark_aspect.max(0.1)))
-            .content_fit(ContentFit::Contain)
-            .opacity(0.045_f32),
-    )
-    .width(Length::Fill)
-    .height(Length::Fill)
-    .center(Length::Fill)
-    .into();
-
     let content: El<'a> = container(
         column![
             image(app.wordmark.clone())
-                .width(Length::Fixed(278.0))
-                .height(Length::Fixed(278.0 / app.wordmark_aspect.max(0.1)))
+                .width(Length::Fixed(260.0))
+                .height(Length::Fixed(260.0 / app.wordmark_aspect.max(0.1)))
                 .content_fit(ContentFit::Contain),
-            container(mark).padding(Padding::from([16.0, 0.0])),
-            text("RUSTBLOCK").size(12.0).font(MONO).color(STEEL_LIGHT),
+            container(mark).padding(Padding::from([10.0, 0.0])),
             text(status).size(10.0).color(MUTED),
             container(
                 progress_bar(0.0..=1.0, fraction)
                     .girth(3.0)
                     .style(theme::progress),
             )
-            .width(Length::Fixed(320.0))
+            .width(Length::Fixed(340.0))
             .padding(Padding::from([8.0, 0.0])),
             text(format!(
                 "v{} · native GGUF workbench",
@@ -162,7 +149,7 @@ fn splash_view<'a>(app: &'a RustBlock, splash: &'a SplashUi) -> El<'a> {
             .font(MONO)
             .color(MUTED),
         ]
-        .spacing(4)
+        .spacing(5)
         .align_x(Alignment::Center),
     )
     .width(Length::Fill)
@@ -187,12 +174,11 @@ fn splash_view<'a>(app: &'a RustBlock, splash: &'a SplashUi) -> El<'a> {
     .align_y(Alignment::Start)
     .into();
 
-    let mut layers: Vec<El<'a>> = vec![watermark, drag, content, chrome_layer];
-    layers.extend(resize_edges());
+    let layers: Vec<El<'a>> = vec![drag, content, chrome_layer];
     container(stack(layers).width(Length::Fill).height(Length::Fill))
         .width(Length::Fill)
         .height(Length::Fill)
-        .style(theme::plain(crate::theme::BG))
+        .style(|_| theme::outlined(PANEL, BORDER, 0.0))
         .into()
 }
 

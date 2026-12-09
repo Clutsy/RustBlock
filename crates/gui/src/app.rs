@@ -301,11 +301,27 @@ impl SplashUi {
 const SPLASH_MIN: Duration = Duration::from_millis(2400);
 const SPLASH_MAX: Duration = Duration::from_secs(7);
 
+/// The startup screen is its own small window, centered on the screen.
+pub const SPLASH_WINDOW_SIZE: iced::Size = iced::Size {
+    width: 460.0,
+    height: 420.0,
+};
+/// Workspace size, applied when the splash ends.
+pub const MAIN_WINDOW_SIZE: iced::Size = iced::Size {
+    width: 1120.0,
+    height: 700.0,
+};
+pub const MAIN_WINDOW_MIN: iced::Size = iced::Size {
+    width: 1000.0,
+    height: 640.0,
+};
+
 /// Actions the view can trigger.
 #[derive(Debug, Clone)]
 pub enum Message {
     Tick,
     WindowOpened(iced::window::Id),
+    MonitorMeasured(Option<iced::Size>),
     DragWindow,
     Resize(iced::window::Direction),
     ToggleMaximize,
@@ -459,6 +475,7 @@ pub struct RustBlock {
     pub lora_worker: Option<JoinHandle<()>>,
     pub maximized: bool,
     pub window: Option<iced::window::Id>,
+    pub monitor: Option<iced::Size>,
     pub hardware: Hardware,
     pub logo: iced::widget::image::Handle,
     pub wordmark: iced::widget::image::Handle,
@@ -555,9 +572,6 @@ impl RustBlock {
     pub fn boot() -> Self {
         let mut app = Self::empty();
         app.splash = Some(SplashUi::new());
-        if app.settings.startup_sound {
-            crate::startup_audio::start();
-        }
         app.start_hardware_detection();
         let files: Vec<PathBuf> = std::env::args_os()
             .skip(1)
@@ -636,6 +650,7 @@ impl RustBlock {
             lora_worker: None,
             maximized: false,
             window: None,
+            monitor: None,
             hardware: Hardware::default(),
             logo: theme::logo_handle(),
             wordmark: theme::wordmark_handle(),
@@ -814,9 +829,9 @@ impl RustBlock {
         );
     }
 
-    fn advance_splash(&mut self) {
+    fn advance_splash(&mut self) -> Task<Message> {
         let Some(splash) = &mut self.splash else {
-            return;
+            return Task::none();
         };
         let now = Instant::now();
         let delta = now.saturating_duration_since(splash.last_tick);
@@ -835,7 +850,21 @@ impl RustBlock {
         if elapsed >= SPLASH_MIN && (ready || elapsed >= SPLASH_MAX) {
             self.splash = None;
             crate::startup_audio::stop();
+            if let Some(id) = self.window {
+                let mut tasks = vec![
+                    iced::window::resize(id, MAIN_WINDOW_SIZE),
+                    iced::window::set_min_size(id, Some(MAIN_WINDOW_MIN)),
+                    iced::window::set_resizable(id, true),
+                ];
+                if let Some(monitor) = self.monitor {
+                    let x = ((monitor.width - MAIN_WINDOW_SIZE.width) / 2.0).max(0.0);
+                    let y = ((monitor.height - MAIN_WINDOW_SIZE.height) / 2.0).max(0.0);
+                    tasks.push(iced::window::move_to(id, iced::Point::new(x, y)));
+                }
+                return Task::batch(tasks);
+            }
         }
+        Task::none()
     }
 
     fn has_prism_ternary_jobs(&self) -> bool {
@@ -865,7 +894,7 @@ impl RustBlock {
         match message {
             Message::Tick => {
                 self.poll_boot();
-                self.advance_splash();
+                let window_task = self.advance_splash();
                 self.tick_ternary_blink();
                 self.poll_worker();
                 self.poll_hf();
@@ -891,12 +920,27 @@ impl RustBlock {
                         }
                     }
                 }
+                return window_task;
             }
             Message::WindowOpened(id) => {
                 if self.window.is_none() {
                     self.window = Some(id);
+                    if let Some(splash) = &mut self.splash {
+                        // The window can appear some time after boot(); align the
+                        // splash timer and the audio with the first visible frame.
+                        let now = Instant::now();
+                        splash.started = now;
+                        splash.last_tick = now;
+                        splash.frame = 0;
+                        splash.frame_elapsed = Duration::ZERO;
+                        if self.settings.startup_sound {
+                            crate::startup_audio::start();
+                        }
+                    }
+                    return iced::window::monitor_size(id).map(Message::MonitorMeasured);
                 }
             }
+            Message::MonitorMeasured(size) => self.monitor = size,
             Message::DragWindow => {
                 if let Some(id) = self.window {
                     return iced::window::drag(id);

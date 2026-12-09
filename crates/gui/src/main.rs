@@ -29,11 +29,11 @@ fn main() -> iced::Result {
     .subscription(app::RustBlock::subscription)
     .antialiasing(true)
     .window(window::Settings {
-        size: iced::Size::new(1120.0, 700.0),
-        min_size: Some(iced::Size::new(1000.0, 640.0)),
-        position: window::Position::Specific(iced::Point::new(20.0, 0.0)),
+        size: app::SPLASH_WINDOW_SIZE,
+        min_size: None,
+        position: window::Position::Centered,
         decorations: false,
-        resizable: true,
+        resizable: false,
         icon: Some(theme::app_icon()),
         ..window::Settings::default()
     })

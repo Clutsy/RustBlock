@@ -409,7 +409,10 @@ pub fn loading_frames() -> Vec<(iced::widget::image::Handle, Duration)> {
             } else {
                 delay.max(Duration::from_millis(30))
             };
-            let buffer = frame.into_buffer();
+            let mut buffer = frame.into_buffer();
+            // The GIF has a flat black canvas; key it out so the mark does not
+            // draw a black square on the splash card.
+            clear_connected_border(&mut buffer);
             let (width, height) = buffer.dimensions();
             (
                 iced::widget::image::Handle::from_rgba(width, height, buffer.into_raw()),
@@ -586,6 +589,23 @@ mod tests {
         let (width, height, pixels) = wordmark_rgba().expect("wordmark must decode");
         assert!(width > 10 && height > 5);
         assert!(pixels.as_chunks::<4>().0.iter().any(|pixel| pixel[3] > 200));
+    }
+
+    #[test]
+    fn loading_gif_frames_have_a_clear_background() {
+        let frames = loading_frames();
+        assert!(!frames.is_empty());
+        for (handle, _) in frames {
+            match handle {
+                iced::widget::image::Handle::Rgba { pixels, width, .. } => {
+                    let width = width as usize;
+                    assert_eq!(pixels[3], 0, "top-left pixel must be transparent");
+                    assert_eq!(pixels[(width - 1) * 4 + 3], 0, "top-right pixel");
+                    assert_eq!(pixels[pixels.len() - 1], 0, "bottom-right pixel");
+                }
+                _ => panic!("loading frames are raw RGBA images"),
+            }
+        }
     }
 
     #[test]
