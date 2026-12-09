@@ -385,9 +385,8 @@ pub struct Job {
     pub analysis: Analysis,
     pub status: JobStatus,
     pub target: Target,
-    /// True when the target was chosen for this file. A later change to the
-    /// default format must not silently overwrite it.
-    pub custom_target: bool,
+    /// Checked in the conversion queue; only checked files run.
+    pub selected: bool,
 }
 
 impl Job {

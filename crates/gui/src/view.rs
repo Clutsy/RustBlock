@@ -5,8 +5,8 @@
 
 use iced::widget::canvas::{Frame, Path, Stroke};
 use iced::widget::{
-    button, canvas, checkbox, column, container, image, pick_list, progress_bar, row, scrollable,
-    space, stack, text, text_input, MouseArea,
+    button, canvas, checkbox, column, container, image, progress_bar, row, scrollable, space,
+    stack, text, text_input, MouseArea,
 };
 use iced::{
     mouse, Alignment, Border, Color, ContentFit, Element, Font, Length, Padding, Point, Rectangle,
@@ -718,7 +718,7 @@ fn selected_operation(app: &RustBlock) -> Option<Operation> {
     for job in app
         .jobs
         .iter()
-        .filter(|job| job.analysis.can_target(job.target))
+        .filter(|job| job.selected && job.analysis.can_target(job.target))
     {
         let current = job.target.operation();
         match operation {
@@ -744,6 +744,7 @@ fn convert_header(app: &RustBlock) -> El<'static> {
     let (ready, running, done, failed) = app.queue_counts();
     let running_batch = app.is_running();
     let count = app.selected_jobs();
+    let all_selected = app.all_jobs_selected();
     let uniform = selected_operation(app);
     let fallback = app.settings.target.operation();
     let label = if running_batch {
@@ -776,6 +777,17 @@ fn convert_header(app: &RustBlock) -> El<'static> {
             ))
             .size(10.5)
             .color(MUTED),
+            row![
+                checkbox(all_selected)
+                    .label("Select all")
+                    .on_toggle_maybe((!app.jobs.is_empty()).then_some(Message::SetAllJobsSelected))
+                    .size(13.0)
+                    .text_size(9.5)
+                    .style(theme::checkbox_style),
+                text(format!("{count} selected")).size(9.5).color(MUTED),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
         ]
         .spacing(3),
         spacer(),
@@ -995,41 +1007,35 @@ fn drop_hint(app: &RustBlock) -> El<'static> {
 
 fn job_card<'a>(app: &'a RustBlock, job: &'a crate::model::Job) -> El<'a> {
     let selected = app.selected_job == Some(job.id);
+    let id = job.id;
     let (status, color) = job_status(job);
-    let choices: Vec<Target> = Target::ALL
-        .iter()
-        .copied()
-        .filter(|target| job.analysis.can_target(*target))
-        .collect();
-    let picker: El<'a> = if job.analysis.is_prism_ternary() {
+    let badge: Option<El<'a>> = job.analysis.is_prism_ternary().then(|| {
         let color = if app.ternary_blink { OK } else { STEEL };
         let badge = container(text("Q2_0").size(10.0).font(MONO).color(color))
             .padding(Padding::from([3.0, 8.0]))
             .style(move |_| theme::outlined(PANEL_3, color, 4.0));
         with_target_tooltip(Target::Reblock, badge)
-    } else if choices.is_empty() {
-        chip("LoRA adapter", PANEL_3, WARN)
-    } else {
-        pick_list(choices, Some(job.target), move |target| {
-            Message::SetJobTarget(job.id, target)
-        })
-        .text_size(10.0)
-        .padding(Padding::from([3.0, 6.0]))
-        .width(Length::Fixed(112.0))
-        .into()
-    };
+    });
+
+    let mut title = row![
+        checkbox(job.selected)
+            .on_toggle(move |_| Message::ToggleJobSelected(id))
+            .size(15.0)
+            .style(theme::checkbox_style),
+        text(job.file_name())
+            .size(12.5)
+            .font(MONO)
+            .color(STEEL_LIGHT)
+            .width(Length::Fill),
+    ]
+    .align_y(Alignment::Center)
+    .spacing(8);
+    if let Some(badge) = badge {
+        title = title.push(badge);
+    }
 
     let mut body = column![
-        row![
-            text(job.file_name())
-                .size(12.5)
-                .font(MONO)
-                .color(STEEL_LIGHT)
-                .width(Length::Fill),
-            picker,
-        ]
-        .align_y(Alignment::Center)
-        .spacing(8),
+        title,
         text(format!(
             "{} · {} · v{} · align {} · {} tensors",
             human_bytes(job.analysis.file_len),
@@ -1339,7 +1345,7 @@ fn format_section(app: &RustBlock) -> El<'static> {
 
     let mut section = column![
         row![
-            section_label("DEFAULT FORMAT"),
+            section_label("FORMAT"),
             spacer(),
             button(text("Suggest a format").size(9.0).color(STEEL_LIGHT))
                 .on_press_maybe((!running).then_some(Message::SuggestTarget))
@@ -1374,9 +1380,11 @@ fn format_section(app: &RustBlock) -> El<'static> {
         Message::SetTarget,
     ));
     section = section.push(
-        text("New files start with this format; use the picker on a file to keep a different target.")
-            .size(8.5)
-            .color(MUTED),
+        text(
+            "Every checked file uses this format. A file that cannot use it keeps its own default.",
+        )
+        .size(8.5)
+        .color(MUTED),
     );
     if !ternary.is_empty() {
         section = section.push(
@@ -3984,7 +3992,7 @@ mod tests {
             },
             status: JobStatus::Ready,
             target: Target::F16,
-            custom_target: true,
+            selected: true,
         });
         assert_eq!(
             selected_operation(&app),
@@ -3996,7 +4004,7 @@ mod tests {
             analysis: app.jobs[0].analysis.clone(),
             status: JobStatus::Ready,
             target: Target::Q4KM,
-            custom_target: true,
+            selected: true,
         });
         assert_eq!(selected_operation(&app), None);
     }

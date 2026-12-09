@@ -6,11 +6,55 @@ on:
       - "v*"
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
+  verify:
+    name: Verify tag and workspace
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install Linux GUI dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libgl1-mesa-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev
+
+      - name: Check tag against workspace version
+        shell: bash
+        run: |
+          tag="${GITHUB_REF_NAME#v}"
+          version=$(awk '/^\[workspace.package\]/{found=1} found && /^version = /{gsub(/[\",]/,""); print $3; exit}' Cargo.toml)
+          if [ -z "$version" ]; then
+            echo "::error::Cannot read the workspace version."
+            exit 1
+          fi
+          if [ "$tag" != "$version" ]; then
+            echo "::error::Tag v$tag does not match the workspace version $version."
+            exit 1
+          fi
+          echo "Releasing RustBlock $version"
+
+      - run: cargo fmt --all -- --check
+
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - run: cargo test --workspace --no-fail-fast
+
   build:
     name: ${{ matrix.platform }}
+    needs: verify
     strategy:
       fail-fast: false
       matrix:
@@ -24,10 +68,13 @@ jobs:
           - os: macos-15
             platform: macos-arm64
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v5
 
       - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
 
       - name: Install Linux GUI dependencies
         if: runner.os == 'Linux'
@@ -84,8 +131,11 @@ jobs:
           if-no-files-found: error
 
   publish:
+    name: Publish GitHub release
     needs: build
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v5
 
@@ -95,15 +145,34 @@ jobs:
           pattern: RustBlock-*
           merge-multiple: true
 
-      - name: Verify tag and build checksums
+      - name: Build release notes and checksums
         shell: bash
         run: |
-          tag="${GITHUB_REF_NAME#v}"
-          version=$(awk '/^\[workspace.package\]/{found=1} found && /^version = /{gsub(/[",]/,""); print $3; exit}' Cargo.toml)
-          if [ "$tag" != "$version" ]; then
-            echo "::error::Tag v$tag does not match the workspace version $version."
+          version="${GITHUB_REF_NAME#v}"
+          awk -v v="$version" \
+            'index($0, "## [" v "]") == 1 { found=1; next } found && /^## \[/ { exit } found { print }' \
+            CHANGELOG.md > release-notes.md
+          if [ ! -s release-notes.md ]; then
+            echo "::error::CHANGELOG.md has no section for $version."
             exit 1
           fi
+          {
+            echo ""
+            echo "## Downloads"
+            echo ""
+            echo "| Platform | Asset |"
+            echo "|---|---|"
+            echo "| Windows 10/11 x64 | \`RustBlock-Setup-${version}.exe\` installer, \`RustBlock-${version}-portable.zip\` |"
+            echo "| Linux x86_64 | \`RustBlock-${version}-linux-x86_64.tar.gz\` |"
+            echo "| macOS Apple Silicon | \`RustBlock-${version}-macos-arm64.tar.gz\` |"
+            echo "| macOS Intel | \`RustBlock-${version}-macos-x86_64.tar.gz\` |"
+            echo ""
+            echo "The Windows installer is per-user (no elevation) and supports silent OTA updates from Settings → Updates. The portable ZIP and the Linux/macOS archives keep the GUI at the root and the CLI in \`cli/\`."
+            echo ""
+            echo "macOS builds are ad-hoc signed but not notarized: if Gatekeeper blocks the first launch, right-click → Open, or remove the quarantine attribute."
+            echo ""
+            echo "Every archive is covered by \`SHA256SUMS.txt\`."
+          } >> release-notes.md
           cd dist
           sha256sum RustBlock-* > SHA256SUMS.txt
           ls -lh
@@ -112,23 +181,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           name: RustBlock ${{ github.ref_name }}
-          body: |
-            Native builds for Windows, Linux and macOS.
-
-            | Platform | Asset |
-            |---|---|
-            | Windows 10/11 x64 | `RustBlock-Setup-*.exe` installer, `RustBlock-*-portable.zip` |
-            | Linux x86_64 | `RustBlock-*-linux-x86_64.tar.gz` |
-            | macOS Apple Silicon | `RustBlock-*-macos-arm64.tar.gz` |
-            | macOS Intel | `RustBlock-*-macos-x86_64.tar.gz` |
-
-            The Windows installer is per-user (no elevation) and supports silent OTA
-            updates from Settings → Updates. The portable ZIP and the Linux/macOS
-            archives keep the GUI at the root and the CLI in `cli/`. macOS builds are
-            ad-hoc signed but not notarized: if Gatekeeper blocks the first launch,
-            right-click → Open, or remove the quarantine attribute.
-
-            Every archive is covered by `SHA256SUMS.txt`.
+          body_path: release-notes.md
           files: dist/*
           fail_on_unmatched_files: true
-          generate_release_notes: true
+          generate_release_notes: false

@@ -61,7 +61,7 @@ Both Prism layouts store the same 128 ternary weights and one fp16 scale per blo
 
 - **Convert** view: drag & drop one or many `.gguf` files, or browse with the native file picker. The right rail keeps the default format, destination, verification and the **Tools → Apply LoRA** action together.
 - Choose any of the 22 targets with delayed hover descriptions. Every format is visible at once in a three-column grid — no collapsed “More formats” drawer. Hover a format for about half a second to see what it produces and whether it is a lossless conversion, a precision conversion or lossy compression. Float, legacy block, uniform and mixed K-quant, FP4 and 1-bit are grouped in the normal grid; **TQ1_0/TQ2_0 have their own ternary section** with a separate warning because ternary is a different use case, not a normal requant.
-- **Each file keeps its own target.** The DEFAULT FORMAT applies to newly added files; the picker on every queue card changes only that file. Changing the default later does not overwrite a manual choice, and a mixed selection uses **Start batch** instead of claiming one operation.
+- **Selection drives the batch.** Every queue card has a checkbox, and the queue header has **Select all** with a live count of the checked files. The right rail holds the single **FORMAT** for the batch; the per-file target picker is gone. **Start conversion** and verification run only the checked files, and a mixed selection uses **Start batch** instead of claiming one operation.
 - **Prism ternary cards have no target menu.** A `PQ2_0`/`PTQ1_0` source always reblocks to `Q2_0`; the card shows a blinking **Q2_0** badge instead of a dropdown, so the lossless target cannot be changed by mistake.
 - Compact queue with live speed/ETA, per-file progress, **stop after the current file** and per-file removal.
 - **Fit at a glance.** Each queued file shows a green/yellow/red RAM/VRAM verdict at 4096 tokens; hover for weights, KV cache and overhead. **Suggest a format** runs the budget planner on the largest queued model and keeps lossless Reblock for PQ2_0/PTQ1_0.
@@ -73,7 +73,7 @@ Both Prism layouts store the same 128 ternary weights and one fp16 scale per blo
 - Files whose names indicate an existing quantization (`Q4_K_M`, `Q8_0`, `IQ…`, `TQ…`, `MXFP4`, …) are marked **already quantized** before download. They remain downloadable: the warning only explains that compressing them again compounds the loss. After conversion starts, the tensor types are checked as well; converting a quantized model to another quantized format requires a confirmation, because it compounds the loss.
 - **Supported GGUF models and LoRA adapters can be downloaded.** Non-GGUF files are hidden; importance matrices and split shards are rejected. GGUF LoRA adapters are recognised by `general.type=adapter` and `adapter.type=lora` and offer **Apply LoRA** instead of entering the conversion queue. Vision projectors can be downloaded next to their model but never enter the conversion queue. The download function repeats the check before the network request, then re-opens the finished file. A malformed container is removed; a valid GGUF whose tensor types this build cannot convert is **kept with a warning**, because another runtime may still load it. Files already present are shown as cached and can be added to the queue with one click.
 - **LoRA adapters.** Open **Tools → Apply LoRA** in the right rail of Convert, choose a GGUF adapter, a PEFT folder or a PEFT `.safetensors` file, select its base model and an output path, then merge with `llama-export-lora`. RustBlock checks both files first: the base must not be an adapter, the adapter must carry LoRA metadata, and the architectures must match. PEFT adapters are converted natively to a temporary GGUF adapter using `adapter_config.json` and the base model's tensor names and shapes; no Python, PEFT install or `convert_lora_to_gguf.py` is needed. DoRA, rsLoRA, rank/alpha patterns, `modules_to_save` and trained biases are rejected rather than merged incorrectly. The base and adapter stay read-only; the merged file is a new F16 GGUF (llama.cpp's export format), which can be quantized afterwards. Scale 1.0 applies the adapter at its trained strength. Install llama.cpp or set `LLAMA_EXPORT_LORA`.
-- **Startup splash.** The animated mark from `site/assets/Loading screen.gif` plays over a translucent wordmark while settings, the queue and hardware detection initialize. The bundled MP3 loops during this screen and stops when loading finishes; it can be disabled from **Settings → Startup**. Hardware detection runs off the UI thread; RAM comes from `GlobalMemoryStatusEx` on Windows instead of a PowerShell child, and every external tool is launched with `CREATE_NO_WINDOW`, so startup does not flash console windows. The workspace opens after the minimum display time even if an update check is still running in the background.
+- **Startup splash.** Startup opens in a small centered window (460×420), not a full-window overlay, with the animated mark from `crates/gui/assets/loading-screen.gif` on a transparent background. The bundled MP3 loops during this screen and stops when loading finishes; it can be disabled from **Settings → Startup**. After the minimum display time the window grows into the 1120×700 workspace and stays centered. Hardware detection runs off the UI thread; RAM comes from `GlobalMemoryStatusEx` on Windows instead of a PowerShell child, and every external tool is launched with `CREATE_NO_WINDOW`, so startup does not flash console windows. The workspace opens after the minimum display time even if an update check is still running in the background.
 - **Built with iced 0.14** (Elm architecture, no retained widget tree): state, messages and effects are separate from rendering, and the view is a pure function of the state.
 - **Frameless custom chrome.** The supplied wordmark image is the only branding in the title bar — no text lockup and no second logo. Minimize, maximize/restore and close are canvas-drawn controls inside the app; the maximize icon switches to a restore icon, closing while a job is running asks for confirmation, and the window can be dragged from the wordmark and resized from its eight-pixel edges and corners. Double-click the wordmark to maximize. A faint wordmark remains as the content backdrop.
 - **Settings.** Persisted in `%APPDATA%\RustBlock\settings.json`: conversion confirmation, automatic queueing of finished downloads, the looped **Startup sound**, download folder, model source, Hugging Face endpoint (use `https://hf-mirror.com` when the Hub is blocked), the LM Studio, Jan and Prism/llama.cpp model folders, and the Inspector's recent models. Reset defaults is one click away.
@@ -167,24 +167,27 @@ The Inno Setup definition lives in `packaging/windows/RustBlock.iss`. After a
 native release build:
 
 ```powershell
-iscc /DMyAppVersion=0.2.1 packaging\windows\RustBlock.iss
+iscc /DMyAppVersion=0.3.0 packaging\windows\RustBlock.iss
 ```
 
-The installer is written to `dist/RustBlock-Setup-0.2.1.exe`. `site/` contains the
+The installer is written to `dist/RustBlock-Setup-0.3.0.exe`. `site/` contains the
 English showcase page; see `site/README.md` for preview and Vercel settings.
 
 ## Releases
 
-Pushing a tag that starts with `v` runs `.github/workflows/release.yml` on native
-runners: `windows-latest`, `ubuntu-latest`, `macos-15-intel` and `macos-15`. Each
-job builds the workspace, packages its platform asset and uploads it; the publish
-job verifies that the tag matches the workspace version, writes `SHA256SUMS.txt`
-and creates the GitHub Release with every asset:
+Pushing a tag that starts with `v` runs `.github/workflows/release.yml`. A verify
+job first checks that the tag matches the workspace version and runs fmt, clippy
+and the workspace tests. Native runners then build `windows-latest`,
+`ubuntu-latest`, `macos-15-intel` and `macos-15`; the publish job writes
+`SHA256SUMS.txt`, reads the matching section of `CHANGELOG.md` and creates the
+GitHub Release with every asset:
 
 ```bash
-git tag v0.2.1
-git push origin v0.2.1
+git tag v0.3.0
+git push origin v0.3.0
 ```
+
+Add the matching `[x.y.z]` section to `CHANGELOG.md` before tagging.
 
 To compile without publishing, open **Actions -> Build -> Run workflow**. The same
 four-platform matrix runs and every binary is attached to the workflow run as a

@@ -19,7 +19,7 @@
   <a class="skip-link" href="#main">Skip to content</a>
 
   <div class="topline">
-    <p><span class="topline-dot" aria-hidden="true"></span> RustBlock <span data-version>v0.2.1</span> is live on GitHub Releases</p>
+    <p><span class="topline-dot" aria-hidden="true"></span> RustBlock <span data-version>v0.3.0</span> is live on GitHub Releases</p>
     <a data-release href="https://github.com/Clutsy/RustBlock/releases/latest" target="_blank" rel="noreferrer">
       Windows · Linux · macOS
       <span aria-hidden="true">↗</span>
@@ -60,7 +60,7 @@
             <a class="btn btn-dark" href="#download">
               <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3v9m0 0 3.6-3.6M10 12 6.4 8.4M4 16h12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
               Download RustBlock
-              <span class="btn-meta" data-version>v0.2.1</span>
+              <span class="btn-meta" data-version>v0.3.0</span>
             </a>
             <a class="btn btn-ghost" href="#workflow">See the workflow</a>
           </div>
@@ -72,7 +72,7 @@
         <figure class="stage">
           <div class="stage-bar">
             <span>RustBlock / Convert</span>
-            <span>3 models · 17.6 GiB queued · F16</span>
+            <span>3 selected · 17.6 GiB queued · F16</span>
           </div>
           <img src="/assets/app-convert.png" alt="RustBlock Convert view with three GGUF models queued, a twenty-two target grid and verification settings" width="1320" height="720" fetchpriority="high">
           <figcaption>
@@ -108,7 +108,7 @@
           <div><dt>Stars</dt><dd data-stars>—</dd></div>
           <div><dt>Forks</dt><dd data-forks>—</dd></div>
           <div><dt>Release downloads</dt><dd data-downloads>—</dd></div>
-          <div><dt>Latest release</dt><dd><a data-release data-latest href="https://github.com/Clutsy/RustBlock/releases/latest" target="_blank" rel="noreferrer">v0.2.1</a></dd></div>
+          <div><dt>Latest release</dt><dd><a data-release data-latest href="https://github.com/Clutsy/RustBlock/releases/latest" target="_blank" rel="noreferrer">v0.3.0</a></dd></div>
         </dl>
       </div>
     </section>
@@ -198,7 +198,7 @@
           <ul class="check-list">
             <li>Hugging Face search, full repository links and ModelScope sources</li>
             <li>Fit verdicts computed from the published file size, at 4,096 tokens</li>
-            <li>Resumable <code>.part</code> downloads with speed, ETA and partial cleanup</li>
+            <li>Pause and resume downloads from the same byte, with speed, ETA and partial cleanup</li>
             <li>Already-quantized files stay downloadable; the warning explains the recompression loss</li>
             <li>GGUF and PEFT LoRA adapters merged into their base model, with native PEFT conversion</li>
             <li>Vision projectors saved beside their model, never queued for conversion</li>
@@ -218,7 +218,7 @@
         <div class="targets-copy">
           <p class="eyebrow eyebrow-light">Output formats</p>
           <h2>Twenty-two<br>ways <em>out.</em></h2>
-          <p>Every target is a native encoder, not a placeholder. Reblock is a lossless conversion; F32/F16/BF16 change precision; K-quants and ternary targets are lossy compression and follow llama.cpp's mixed recipes where applicable. Every queued file keeps its own target, so one batch can mix conversions and quantizations. IQ files can be read as sources; ternary and FP4 outputs need a matching runtime.</p>
+          <p>Every target is a native encoder, not a placeholder. Reblock is a lossless conversion; F32/F16/BF16 change precision; K-quants and ternary targets are lossy compression and follow llama.cpp's mixed recipes where applicable. Check the files you want, choose one format in the right rail, and start; the batch converts only the checked files. IQ files can be read as sources; ternary and FP4 outputs need a matching runtime.</p>
           <a class="text-link text-link-light" href="https://github.com/Clutsy/RustBlock#what-it-can-do" target="_blank" rel="noreferrer">Full target reference <span aria-hidden="true">↗</span></a>
         </div>
         <div class="target-groups">
@@ -263,7 +263,7 @@
             </li>
             <li>
               <span class="step-number">02</span>
-              <div><h3>Pick a target</h3><p>All twenty-two formats are visible at once, with delayed hover notes and a recipe engine that follows llama.cpp's mixed K-quant rules. Each file has its own picker; the default only applies to new files.</p></div>
+              <div><h3>Select and pick a format</h3><p>Click the checkbox on each file you want, or use <strong>Select all</strong>. All twenty-two formats are visible in the right rail at once, with delayed hover notes and a recipe engine that follows llama.cpp's mixed K-quant rules. The checked files share that format.</p></div>
             </li>
             <li>
               <span class="step-number">03</span>
@@ -313,7 +313,7 @@
             <div class="download-actions">
               <a class="btn btn-light btn-block" href="https://github.com/Clutsy/RustBlock/releases/latest" data-installer>
                 <span>Download installer</span>
-                <span class="btn-meta" data-size="installer" data-version>9.0 MB · v0.2.1</span>
+                <span class="btn-meta" data-size="installer" data-version>9.0 MB · v0.3.0</span>
               </a>
               <a class="link-quiet" href="https://github.com/Clutsy/RustBlock/releases/latest" data-portable>
                 <span>Portable ZIP</span>
@@ -451,7 +451,7 @@
     <div class="wrap footer-bottom">
       <span>© <span data-year>2026</span> Clutsy</span>
       <span>Built in Rust. No telemetry.</span>
-      <span class="footer-version" data-version>v0.2.1</span>
+      <span class="footer-version" data-version>v0.3.0</span>
     </div>
   </footer>
 

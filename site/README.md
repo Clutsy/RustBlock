@@ -14,6 +14,14 @@ The **Build** and **Run a build** buttons point at the manual
 `.github/workflows/build.yml` workflow, which produces downloadable artifacts for
 all four targets without creating a release.
 
+## Releases
+
+`.github/workflows/release.yml` publishes a release when a `v*` tag is pushed.
+It checks the tag against the workspace version, runs the tests and lint, builds
+all four platforms and uses the matching `CHANGELOG.md` section as the release
+body. The page reads the latest version and asset URLs from the GitHub API at
+load time, so no site rebuild is needed for a new release.
+
 ## Preview locally
 
 From the repository root:

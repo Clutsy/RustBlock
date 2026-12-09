@@ -351,7 +351,8 @@ pub enum Message {
     CancelBatch,
     ConfirmRequantize(bool),
     SetTarget(Target),
-    SetJobTarget(u64, Target),
+    ToggleJobSelected(u64),
+    SetAllJobsSelected(bool),
     SetVerify(VerifyMode),
     OpenLora,
     LoraAdapterChanged(String),
@@ -717,7 +718,11 @@ impl RustBlock {
     }
 
     pub fn queue_counts(&self) -> (usize, usize, usize, usize) {
-        let ready = self.selected_jobs();
+        let ready = self
+            .jobs
+            .iter()
+            .filter(|job| job.analysis.can_target(job.target))
+            .count();
         let running = self
             .jobs
             .iter()
@@ -739,8 +744,12 @@ impl RustBlock {
     pub fn selected_jobs(&self) -> usize {
         self.jobs
             .iter()
-            .filter(|job| job.analysis.can_target(job.target))
+            .filter(|job| job.selected && job.analysis.can_target(job.target))
             .count()
+    }
+
+    pub fn all_jobs_selected(&self) -> bool {
+        !self.jobs.is_empty() && self.jobs.iter().all(|job| job.selected)
     }
 
     pub fn done_job_output(&self) -> Option<PathBuf> {
@@ -1119,17 +1128,14 @@ impl RustBlock {
                     self.sync_job_targets();
                 }
             }
-            Message::SetJobTarget(id, target) => {
-                if !self.is_running() {
-                    if let Some(job) = self.jobs.iter_mut().find(|job| job.id == id) {
-                        if job.analysis.can_target(target) {
-                            job.target = target;
-                            job.custom_target = true;
-                            if matches!(job.status, JobStatus::Done { .. }) {
-                                job.status = JobStatus::Ready;
-                            }
-                        }
-                    }
+            Message::ToggleJobSelected(id) => {
+                if let Some(job) = self.jobs.iter_mut().find(|job| job.id == id) {
+                    job.selected = !job.selected;
+                }
+            }
+            Message::SetAllJobsSelected(value) => {
+                for job in &mut self.jobs {
+                    job.selected = value;
                 }
             }
             Message::SetVerify(mode) => {
@@ -1504,10 +1510,9 @@ impl RustBlock {
         for job in &mut self.jobs {
             if job.analysis.is_prism_ternary() {
                 job.target = Target::Reblock;
-                job.custom_target = false;
                 continue;
             }
-            if job.custom_target || matches!(job.status, JobStatus::Done { .. }) {
+            if matches!(job.status, JobStatus::Done { .. }) {
                 continue;
             }
             job.target = if job.analysis.can_target(target) {
@@ -1625,7 +1630,7 @@ impl RustBlock {
                 analysis,
                 status,
                 target,
-                custom_target: false,
+                selected: true,
             });
         }
     }
@@ -1844,7 +1849,7 @@ impl RustBlock {
     }
 
     fn requantize_needed(&self) -> bool {
-        self.jobs.iter().any(|job| {
+        self.jobs.iter().filter(|job| job.selected).any(|job| {
             let target = job.target;
             target != Target::Reblock
                 && target.is_quantized()
@@ -1864,6 +1869,9 @@ impl RustBlock {
         let mut used_outputs: HashMap<String, u64> = HashMap::new();
         let mut notes: Vec<(LogLevel, String)> = Vec::new();
         for job in &mut self.jobs {
+            if !job.selected {
+                continue;
+            }
             let target = job.target;
             let eligible = if kind == WorkKind::Convert {
                 job.analysis.can_target(target)
@@ -1938,8 +1946,7 @@ impl RustBlock {
         if items.is_empty() {
             self.log(
                 LogLevel::Info,
-                "Nothing to run. Add a compatible file or choose a target for each file."
-                    .to_string(),
+                "Nothing to run. Add a compatible file or select at least one file.".to_string(),
             );
             return;
         }
@@ -3435,7 +3442,7 @@ mod tests {
     }
 
     #[test]
-    fn a_manual_target_survives_a_default_format_change() {
+    fn only_checked_jobs_are_selected_for_the_batch() {
         let analysis = crate::model::Analysis {
             version: 3,
             file_len: 1,
@@ -3452,23 +3459,27 @@ mod tests {
             error: None,
         };
         let mut app = RustBlock::empty();
-        app.settings.target = Target::F16;
-        app.jobs.push(Job {
-            id: 1,
-            input: PathBuf::from("model.gguf"),
-            analysis,
-            status: JobStatus::Ready,
-            target: Target::F16,
-            custom_target: false,
-        });
+        for id in 1..=2 {
+            app.jobs.push(Job {
+                id,
+                input: PathBuf::from(format!("model{id}.gguf")),
+                analysis: analysis.clone(),
+                status: JobStatus::Ready,
+                target: Target::Q4KM,
+                selected: true,
+            });
+        }
+        assert_eq!(app.selected_jobs(), 2);
+        assert!(app.all_jobs_selected());
 
-        let _ = app.update(Message::SetJobTarget(1, Target::Q4KM));
-        assert_eq!(app.jobs[0].target, Target::Q4KM);
-        assert!(app.jobs[0].custom_target);
+        let _ = app.update(Message::ToggleJobSelected(1));
+        assert_eq!(app.selected_jobs(), 1);
+        assert!(!app.all_jobs_selected());
 
-        let _ = app.update(Message::SetTarget(Target::Q8_0));
-        assert_eq!(app.jobs[0].target, Target::Q4KM);
-        assert_eq!(app.settings.target, Target::Q8_0);
+        let _ = app.update(Message::SetAllJobsSelected(false));
+        assert_eq!(app.selected_jobs(), 0);
+        let _ = app.update(Message::SetAllJobsSelected(true));
+        assert_eq!(app.selected_jobs(), 2);
     }
 
     #[test]
@@ -3505,11 +3516,10 @@ mod tests {
             analysis,
             status: JobStatus::Ready,
             target: Target::Q4KM,
-            custom_target: true,
+            selected: true,
         });
 
         let _ = app.update(Message::SetTarget(Target::F16));
         assert_eq!(app.jobs[0].target, Target::Reblock);
-        assert!(!app.jobs[0].custom_target);
     }
 }

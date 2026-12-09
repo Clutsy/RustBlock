@@ -1,13 +1,21 @@
 # RustBlock — Roadmap phases 2–8
 
-**Baseline:** 8 November 2026 → updated **8 December 2026**
+**Baseline:** 8 November 2026 → updated **9 December 2026**
 **Phase 1:** complete
 **Phase 8:** implementation complete for its declared scope; a full tensor-by-tensor AWQ comparison is still open
 **Phases 2–7 and 5.2–5.4:** partly implemented; the parts present in the code are marked partial until external acceptance evidence exists.
 
+**9 December 2026 — queue selection, focused splash and release automation.**
+
+- **Queue checkboxes replace per-file targets.** Every Convert card has a checkbox; the queue header has **Select all** and a live selected count. The right-rail **FORMAT** is the only target control, and **Start conversion**/**Verify** run only the checked files. `Job.selected` is the source of truth: the `custom_target` field, the per-card picker and the `SetJobTarget` message are gone. A mixed selection still uses `Start batch`.
+- **Focused startup window.** The app opens in a 460×420 centered window with the animated mark. The loading GIF is keyed against its black canvas, the startup MP3 starts with the first visible window instead of during boot, and the window grows into the 1120×700 workspace when loading ends.
+- **Release pipeline.** `release.yml` checks the tag against `Cargo.toml`, runs fmt, clippy and the workspace tests, builds all four targets with a Cargo cache, and publishes the matching `CHANGELOG.md` section with the asset table and checksums. `build.yml` also caches the Cargo build.
+- **Showcase and docs.** The site and README describe checkboxes, **Select all**, pause/resume downloads, LoRA merging and the smaller startup window; hardcoded versions point at 0.3.0.
+- **Checks (9 December 2026):** `cargo fmt --all -- --check` and `cargo clippy --workspace --all-targets -- -D warnings` pass; `cargo test --workspace` passes (core 48, advanced 12, end_to_end 8, transcode 16, GUI 33; parity ignored). The loading window, animation and audio were not inspected in a running window.
+
 **8 December 2026 — per-file targets, format help and LoRA.**
 
-- **Per-file target.** The queue card now has its own target picker. The sidebar format is a default for new files; a manual picker choice is marked `custom_target` and survives later default changes. A mixed selection uses `Start batch`, while a uniform F32/F16/BF16 selection says `Start conversion` (not compression).
+- **Per-file target (superseded 9 December by queue checkboxes and one right-rail format).** The queue card now has its own target picker. The sidebar format is a default for new files; a manual picker choice is marked `custom_target` and survives later default changes. A mixed selection uses `Start batch`, while a uniform F32/F16/BF16 selection says `Start conversion` (not compression).
 - **Pausable downloads.** A queue card can pause a running transfer and resume it later. The core downloader polls a cooperative flag in its range, single-stream and verification loops, so a paused worker keeps its sockets and partial state instead of cancelling and restarting the file. Paused cards expose Resume and Cancel; Get cannot enqueue a duplicate.
 - **Ternary lock and blinking target.** `PQ2_0`/`PTQ1_0` jobs always use Reblock. Their queue card shows a blinking `Q2_0` badge in place of the target dropdown, and the target is also forced when files are added or the default format changes.
 - **Startup audio.** The bundled `Steel Audio.mp3` plays on a loop through Windows MCI while the splash screen is visible and stops when loading finishes. **Settings → Startup sound** persists the choice and can stop or restart the clip immediately during the splash.
