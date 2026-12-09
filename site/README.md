@@ -35,17 +35,20 @@ Open <http://127.0.0.1:4173>.
 
 ## Deploy to Vercel
 
-1. Import <https://github.com/Clutsy/RustBlock> in the Vercel dashboard.
-2. Set **Root Directory** to `site`.
-3. Framework preset: **Other**. Build command: empty. Output directory: `.`.
-4. Deploy.
+The Vercel project currently deploys the repository root. The root
+`vercel.json` maps `/`, `/styles.css`, `/script.js`, `/favicon.ico` and
+`/assets/*` to their files in `site/`, so the page loads at
+<https://rustblock.vercel.app>. Do not set the output directory to `site`: the
+rewrites need the site folder to stay at `/site/`.
 
-Or with the CLI:
+Alternatively, set **Root Directory** to `site` (framework **Other**, build
+command empty, output directory `.`). Vercel then uses `site/vercel.json` and
+the root file is ignored. Or with the CLI:
 
 ```bash
 npx vercel --cwd site --prod
 ```
 
-`site/vercel.json` adds clean URLs, long-lived asset caching and basic security
+Both configurations add clean URLs, long-lived asset caching and basic security
 headers. The download buttons and GitHub counters fall back gracefully to the
 releases page and em dashes when the API is unavailable.
