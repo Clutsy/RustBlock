@@ -77,6 +77,9 @@ pub struct QualityArgs {
     /// Optional importance matrix used for weighted SNR.
     #[arg(long)]
     pub imatrix: Option<PathBuf>,
+    /// Fail when the SNR score is below this explicit threshold in dB.
+    #[arg(long, value_name = "DB")]
+    pub min_snr: Option<f64>,
     #[arg(long)]
     pub json: bool,
     /// Write the per-tensor CSV report.
@@ -91,12 +94,19 @@ pub fn quality(args: QualityArgs) -> Result<()> {
         .map(ImportanceMatrix::load)
         .transpose()
         .context("cannot load importance matrix")?;
+    if let Some(threshold) = args.min_snr {
+        if !threshold.is_finite() {
+            anyhow::bail!("--min-snr must be a finite number");
+        }
+    }
     let report = compare_quality(&args.source, &args.output, matrix.as_ref())
         .context("cannot compare GGUF tensors")?;
     if let Some(path) = args.csv {
         fs::write(&path, quality_csv(&report))
             .with_context(|| format!("cannot write '{}'", path.display()))?;
     }
+    let snr_score = report.score();
+    let snr_ok = args.min_snr.map(|threshold| report.meets_snr(threshold));
     if args.json {
         let tensors: Vec<_> = report
             .tensors
@@ -122,9 +132,23 @@ pub fn quality(args: QualityArgs) -> Result<()> {
             "mean_snr_db": report.mean_snr_db,
             "mean_cosine": report.mean_cosine,
             "weighted_snr_db": report.weighted_snr_db,
+            "score_snr_db": snr_score,
+            "min_snr_db": args.min_snr,
+            "snr_ok": snr_ok,
             "tensors": tensors,
         });
         println!("{}", serde_json::to_string_pretty(&value)?);
+        if snr_ok == Some(false) {
+            anyhow::bail!(
+                "SNR score {snr_score:.2} dB ({}) is below the required {:.2} dB",
+                if report.weighted_snr_db.is_some() {
+                    "importance-weighted"
+                } else {
+                    "mean"
+                },
+                args.min_snr.unwrap_or(0.0)
+            );
+        }
         return Ok(());
     }
     println!(
@@ -134,11 +158,29 @@ pub fn quality(args: QualityArgs) -> Result<()> {
     if let Some(snr) = report.weighted_snr_db {
         println!("importance-weighted SNR: {snr:.2} dB");
     }
+    if let (Some(threshold), Some(ok)) = (args.min_snr, snr_ok) {
+        println!(
+            "SNR threshold: {} ({snr_score:.2} dB {} {threshold:.2} dB)",
+            if ok { "PASS" } else { "FAIL" },
+            if ok { ">=" } else { "<" }
+        );
+    }
     println!("lowest-SNR tensors:");
     for tensor in report.sensitivity_ranking().into_iter().take(12) {
         println!(
             "  {:<48} {:>8.2} dB  cosine {:.5}  {} -> {}",
             tensor.name, tensor.snr_db, tensor.cosine, tensor.source_type, tensor.output_type
+        );
+    }
+    if snr_ok == Some(false) {
+        anyhow::bail!(
+            "SNR score {snr_score:.2} dB ({}) is below the required {:.2} dB",
+            if report.weighted_snr_db.is_some() {
+                "importance-weighted"
+            } else {
+                "mean"
+            },
+            args.min_snr.unwrap_or(0.0)
         );
     }
     Ok(())

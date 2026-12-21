@@ -1,9 +1,19 @@
 # RustBlock — Roadmap phases 2–8
 
-**Baseline:** 8 November 2026 → updated **9 December 2026**
+**Baseline:** 8 November 2026 → updated **21 December 2026**
 **Phase 1:** complete
 **Phase 8:** implementation complete for its declared scope; a full tensor-by-tensor AWQ comparison is still open
 **Phases 2–7 and 5.2–5.4:** partly implemented; the parts present in the code are marked partial until external acceptance evidence exists.
+
+**21 December 2026 — IQ4 targets, weighted quantizers, SNR gate and roadmap corrections.**
+
+- **IQ4_NL and IQ4_XS are native targets.** `pmetal-gguf` moved from 0.5 to 0.9 (minimum Rust is now 1.95), which provides the reference-compatible IQ4_NL (type 20, 32-value blocks) and IQ4_XS (type 23, 256-value superblocks) encoders. Both are available in the CLI (`--to iq4_nl|iq4_xs`, `--tensor-type ...=iq4_nl`), the GUI format grid and the Inspector block editor. IQ4_XS falls back to IQ4_NL when a row is not a multiple of 256, matching llama.cpp's row rule. The lower-bit grid formats (IQ1_S/M, IQ2_*, IQ3_*) remain read-only sources because pmetal-gguf 0.9 has no grid-neighbour encoder for them.
+- **Importance weights reach the quantizers.** `transcode_with_imatrix` now passes the per-channel matrix to `pmetal_gguf::quantize::quantize_tensor` for every type whose encoder uses importance (Q4_0, Q4_1, Q5_0, Q5_1, Q2_K–Q6_K, IQ4_NL, IQ4_XS), in addition to the existing top-percentile type promotion. Tensors whose matrix length does not match the row layout are left unweighted instead of failing the conversion. The applied map is reported by the CLI (`--imatrix`, JSON field `imatrix_weighted_tensors`, `--dump-imatrix-applied FILE`) through `imatrix_weighted_tensors`.
+- **Explicit SNR threshold (Phase 3).** `rustblock quality --min-snr <DB>` evaluates `QualityReport::meets_snr` on the importance-weighted SNR when present, otherwise the mean SNR. It prints PASS/FAIL, adds `score_snr_db`, `min_snr_db` and `snr_ok` to the JSON report, and exits with an error when the score is below the threshold. There is no hidden default threshold.
+- **Static rope-pair checks (Phase 4).** `meta --validate` now rejects a `*.rope.dimension_count` that is not a whole, even number (rotation pairs) or that exceeds the attention head dimension (explicit `attention.key_length`, else `embedding_length / head_count`). This is still a metadata check; the rope-pair comparison against a live runtime remains external.
+- **Library upgrade fixes.** The Q5_K encoder is now the pmetal-gguf 0.9 one (the 0.5-only workaround was removed), and shape arguments for pmetal's decoder follow its row-major convention. Existing behavior and tests were preserved.
+- **Roadmap corrections.** Phase 7 now records the PTQ1_0 → Q2_0 lossless reblock shipped on 9 December; the stale per-file target picker reference in 5.2 is removed. README, CHANGELOG and the showcase page list 24 targets.
+- **Checks (21 December 2026):** `cargo fmt --all -- --check` and `cargo clippy --workspace --all-targets -- -D warnings` pass; `cargo test --workspace` passes (core 50, advanced 14, end_to_end 8, transcode 17, GUI 33; parity ignored because it needs the external llama-quantize). IQ4_NL/IQ4_XS are covered by synthetic full-verification tests and one weighted-imatrix test; the `quantize_parity` job against llama.cpp has not been run with IQ targets yet. The GUI format grid and tooltips were compiled and view-tested, not inspected in a running window.
 
 **9 December 2026 — queue selection, focused splash and release automation.**
 
@@ -76,12 +86,12 @@ This document records the approved plan, the real state of the implementation an
 | Phase | Weeks | Status | Summary |
 |---|---:|---|---|
 | 1 — Recipe engine | 1–8 | ✅ | Mixed presets, overrides, protections, CLI/GUI and tests |
-| 2 — imatrix | 9–11 | ◐ | Legacy/GGUF parser, weighted overrides, CLI and external generator; real fixtures unavailable |
-| 3 — Measurable quality | 12–15 | ◐ | RMSE/SNR/cosine, ranking, JSON/CSV reports, budget planner fallbacks and KLD via `llama-perplexity`; 7B test and 10-model comparison not run |
-| 4 — GGUF operations | 16–18 | ◐ | Split/merge with manifest, SHA-256 verification, operational commands, Jinja compilation with minijinja, rope/chat-template validation and template rendering with a JSON context; rope-pair checks against the real runtime remain external |
+| 2 — imatrix | 9–11 | ◐ | Legacy/GGUF parser, importance-weighted encoders (incl. IQ4_NL/IQ4_XS), type promotion with applied-map report, CLI and external generator; IQ1/2/3 grid encoders and real fixtures unavailable |
+| 3 — Measurable quality | 12–15 | ◐ | RMSE/SNR/cosine, ranking, JSON/CSV reports, explicit `--min-snr` gate, budget planner fallbacks and KLD via `llama-perplexity`; 7B test and 10-model comparison not run |
+| 4 — GGUF operations | 16–18 | ◐ | Split/merge with manifest, SHA-256 verification, operational commands, Jinja compilation with minijinja, rope/chat-template validation (incl. static rope-pair checks) and template rendering with a JSON context; rope-pair checks against the real runtime remain external |
 | 5 — RAM/VRAM fit | 19–20 | ◐ | Weights, per-layer GQA KV, sliding window, MLA and SSM state, hardware, green/yellow/red badge and budget suggestion; real comparison with llmvram/hf-mem not run |
 | 6 — Discover and install | 21–24 | ◐ | CLI 16-range/8-file downloads, JSON-lines events, mmproj, quota cache, Ollama/LM Studio hand-off, quick test; GUI uses the parallel downloader, explicit projector handling, LFS hashes and local cache reuse; real resume verified against the Hub hash |
-| 7 — Prism family | 25–27 | ◐ | Reblock, Q2_0 auto-detect, PTQ1 rejected, `prism.*` metadata preserved byte for byte; a real 2B reblock loaded, but numerical MTP/Hadamard verification was not run |
+| 7 — Prism family | 25–27 | ◐ | Reblock PQ2_0/PTQ1_0 → Q2_0, Q2_0 auto-detect, `prism.*` metadata preserved byte for byte; a real 2B reblock loaded, but numerical MTP/Hadamard verification was not run |
 | 8 — safetensors → GGUF | late | ◐ | External bridge; native FP8/AWQ dequant; streaming conversion for LLaMA/Mistral/Mixtral/Qwen2/Qwen3 dense and MoE with BPE or SentencePiece, verified with llama.cpp; tensor-by-tensor AWQ comparison open |
 | 5.2 — In-app guides | cross-cutting | ◐ | F1 help, “?” popovers on parameters, fit badge, budget suggestion, tooltips; GUI rebuilt and ported to iced on 22 Nov 2026; 5-user test not run |
 | 5.3 — Feedback and performance | cross-cutting | ◐ | Filterable log, detailed progress, non-blocking UI, `Ctrl+O`/`Ctrl+S`/`Ctrl+L`/`F1`; startup 0.22–0.43 s, 5-user interaction test not run |
@@ -91,14 +101,14 @@ This document records the approved plan, the real state of the implementation an
 
 ## Open work (external gates)
 
-The remaining criteria need environments, models or data that cannot be produced here. None of this is blocked by code: every section above implemented 80–100% of its area.
+Most of the remaining criteria need environments, models or data that cannot be produced here; every section above implemented 85–100% of its area. The only open code item is the grid-neighbour encoder for the lower-bit IQ formats.
 
 | Area | Open gate | Gate type |
 |---|---|---|
 | Phase 2 (imatrix) | Real fixtures from bartowski/unsloth (or similar) to verify that MSE/SNR improve over the same quantization without imatrix | Real models/data (Phase 3) |
-| Phase 2 | IQ* targets usable with pmetal/llama.cpp | External dependency (requires a complete IQ encoder) |
-| Phase 3 | 7B test and 10-model comparison; explicit external SNR threshold | Real models (7B/10 models) |
-| Phase 4 | Rope pairs and chat-template types checked against the actual runtime | External runtime |
+| Phase 2 | IQ1_S/IQ1_M, IQ2_XXS/XS/S and IQ3_XXS/S targets (grid-neighbour search is not available in pmetal-gguf 0.9; IQ4_NL and IQ4_XS are implemented) | External dependency (grid encoder) |
+| Phase 3 | 7B test and 10-model comparison; choice of the external SNR threshold value (`--min-snr` is now an explicit parameter) | Real models (7B/10 models) |
+| Phase 4 | Rope pairs and chat-template types checked against the actual runtime (static pair parity and head bound are now checked by `meta --validate`) | External runtime |
 | Phase 5 | Real comparison with `llmvram` and `hf-mem` over 10 models; 70B case on a 24 GB GPU | External models and tools |
 | Phase 6 | Installation verified in real Ollama/LM Studio environments (applications installed) | External dependency |
 | Phase 7 | Reblock of 5 real Prism PQ2_0 files: numerical MTP/Hadamard verification on real files | External runtime + acceptance test (real fixtures) |
@@ -142,8 +152,8 @@ For these gates the code must preserve several properties, and every new change 
 
 ## Phase 2 — imatrix (weeks 9–11)
 
-**Status:** ◐ partial; parser, weight application, CLI and external generation present; real fixtures and IQ targets missing.
-**Dependencies:** imatrix parser, weighted quantizers, IQ encoder (for the `IQ*` part), real fixtures, Phase 3 quality metric.
+**Status:** ◐ partial; parser, importance-weighted quantizers, applied-map reporting, CLI and external generation present; real fixtures and the IQ1/IQ2/IQ3 grid encoders missing.
+**Dependencies:** imatrix parser, weighted quantizers, grid encoder (for the lower-bit `IQ*` part), real fixtures, Phase 3 quality metric.
 
 ### Goals
 
@@ -170,17 +180,18 @@ For these gates the code must preserve several properties, and every new change 
 
 ### Blocks and scope notes
 
-- RustBlock **does not write IQ targets** yet: the `IQ*` part needs a complete IQ encoder first. The phase can start with `Q2_K`/`Q3_K`, but cannot be called complete until IQ targets exist and are verified.
+- RustBlock writes **IQ4_NL and IQ4_XS** natively (types 20/23, file types 25/30) and feeds importance weights to the quantizers that use them. The lower-bit grid formats (IQ1_S/M, IQ2_XXS/XS/S, IQ3_XXS/S) still cannot be written: they need the reference grid-neighbour search, which pmetal-gguf 0.9 does not provide. The phase cannot be called complete until those targets exist and are verified.
 - “MSE/SNR improve” needs Phase 3 metrics or an equivalent harness; it must not be claimed from the presence of the matrix alone.
 - Real fixtures are not in the repository: document provenance, license and hash.
 - Evidence updated 2026-11-21: `ImportanceMatrix::load` reads legacy + GGUF, `type_overrides` selects top-N by total importance, `transcode_with_imatrix` applies user overrides before the preset; `generate_with_llama_imatrix` calls the external `llama-imatrix`; `OVERFITTING_WARNING` is published in the CLI.
+- Evidence updated 2026-12-21: `transcode_with_imatrix` passes the matrix to `quantize::quantize_tensor` for Q4_0/Q4_1/Q5_0/Q5_1/Q2_K–Q6_K/IQ4_NL/IQ4_XS; `imatrix_weighted_tensors` reports the applied map; `convert --imatrix ... --dump-imatrix-applied FILE` dumps it; the CLI prints the weighted tensor count and the JSON report lists the names. The weighted IQ4_XS path is covered by `imatrix_weights_reach_iq4_xs_quantizer_and_are_reported`.
 
 ---
 
 ## Phase 3 — Measurable quality (weeks 12–15)
 
-**Status:** ◐ partial; native metrics, ranking, reports, budget planner and external KLD present; 7B test and 10-model comparison missing.
-**Update:** the planner now chooses the smallest target when nothing fits and Q4_K_M when hardware is unknown. Evidence 2026-11-21: CSV reports escape tensor names with commas/quotes/newlines; the budget planner has an integration test (`quality_fit_and_ops_work_on_a_real_gguf`).
+**Status:** ◐ partial; native metrics, ranking, reports, explicit SNR threshold, budget planner and external KLD present; 7B test and 10-model comparison missing.
+**Update:** the planner now chooses the smallest target when nothing fits and Q4_K_M when hardware is unknown. Evidence 2026-11-21: CSV reports escape tensor names with commas/quotes/newlines; the budget planner has an integration test (`quality_fit_and_ops_work_on_a_real_gguf`). Evidence 2026-12-21: `rustblock quality --min-snr DB` evaluates `QualityReport::meets_snr` against the weighted (when `--imatrix` is passed) or mean SNR, reports PASS/FAIL and `score_snr_db`/`min_snr_db`/`snr_ok` in JSON, and fails when the score is below the explicit threshold. The value itself stays a user parameter.
 **Dependencies:** Phase 2 for imatrix-weighted metrics; Phase 4 for GGUF diff.
 
 ### Goals
@@ -217,8 +228,9 @@ For these gates the code must preserve several properties, and every new change 
 ## Phase 4 — GGUF operations (weeks 16–18)
 
 **Status:** ◐ partial; split/merge with manifest, SHA-256 verification, operational commands, Jinja compilation with minijinja, rope/chat-template validation and template rendering with a JSON context present; rope-pair checks against the actual runtime remain external.
-**Already present:** GGUF parser, PQ2_0 → Q2_0 reblock, split/merge with original header, metadata, prune, diff, SHA-256/LFS, manifest-verified byte-identical round-trip, `meta --validate` with Jinja compilation and `meta --render-template` with a JSON context.
+**Already present:** GGUF parser, PQ2_0 → Q2_0 reblock, split/merge with original header, metadata, prune, diff, SHA-256/LFS, manifest-verified byte-identical round-trip, `meta --validate` with Jinja compilation and static rope-pair checks (even dimension count and attention head bound) and `meta --render-template` with a JSON context.
 **Evidence 2026-11-21:** `metadata_set` and `prune` now refuse input == output (integrity: source file stays intact); tests added.
+**Evidence 2026-12-21:** `validate_metadata` rejects an odd `rope.dimension_count`, a non-whole count, and a count above the attention head dimension; covered by `metadata_validation_checks_rope_pairs_and_head_bound`.
 **Missing:** rope-pair checks against the actual runtime.
 
 ### Goals
@@ -327,8 +339,8 @@ For these gates the code must preserve several properties, and every new change 
 ## Phase 7 — Prism family (weeks 25–27)
 
 **Status:** ◐ partial
-**Already present:** `PQ2_0 → Q2_0` reblock, lossless verification, block-split tests, explicit PTQ1_0 refusal, “already Q2_0” detection, `prism.*` MTP/Hadamard metadata preserved byte for byte; a real Prism 2B file reblocked and loaded in llama.cpp produced the same prefix as the Prism runtime.
-**Missing:** PTQ1_0 evaluation, numerical MTP/Hadamard verification, test on 5 real files.
+**Already present:** `PQ2_0 → Q2_0` and `PTQ1_0 → Q2_0` lossless reblock (the base-3 packed trit layout of type 143 is decoded and split into 64-value Q2_0 blocks with the original scale), lossless verification, block-split tests, “already Q2_0” detection, `prism.*` MTP/Hadamard metadata preserved byte for byte; a real Prism 2B PQ2_0 file reblocked and loaded in llama.cpp produced the same prefix as the Prism runtime. PTQ1_0 lossless conversion is covered by synthetic tests (`ptq1_end_to_end_is_lossless`, `ptq1_reblock_through_transcode_is_lossless`); native quantization targets still refuse PTQ1_0 input (reblock first).
+**Missing:** numerical MTP/Hadamard verification and an acceptance test on 5 real files (including PTQ1_0 reblocks in a live runtime).
 
 ### Goals
 
@@ -384,7 +396,7 @@ For these gates the code must preserve several properties, and every new change 
 
 ### Already present
 
-- Format descriptions in the GUI and delayed tooltips on every target (450 ms), plus the per-file target picker.
+- Format descriptions in the GUI and delayed tooltips on every target (450 ms); queue checkboxes select files and one right-rail FORMAT applies to the batch.
 - “?” popovers on output format, destination and verification with an explanation and recommended behaviour.
 - Requantization warning modal explaining the degradation.
 - Error messages for unsupported files.
@@ -469,7 +481,7 @@ Bit-identical match must be measured against a pinned reference build, not infer
 
 0. **21 November 2026 — full review (done):** project review, roadmap review, improvement implementations, tests, fmt and clippy.
 1. **Correctness gate:** ✅ reference build pinned to llama.cpp **b12359** (commit b1b770d90, asset `llama-b12359-bin-ubuntu-x64.tar.gz`) and differential test run successfully on 2026-11-19. The CI `parity` job downloads the same release and repeats the comparison. Only byte-for-byte output parity remains outside.
-2. **Phase 2:** imatrix parser, weights for `Q2_K`/`Q3_K`, optional external generation; the IQ part stays blocked until an IQ encoder exists.
+2. **Phase 2:** imatrix parser, weighted encoder path (Q2_K–Q6_K, IQ4_NL, IQ4_XS and legacy block quants), optional external generation; the IQ1/IQ2/IQ3 grid part stays blocked until a grid-neighbour encoder exists.
 3. **Phase 4:** split/merge and metadata, because they unlock shards, hashes and part of Phase 6.
 4. **Phase 3:** metrics and budget, reusing the Phase 5 fit estimate.
 5. **Phase 5:** RAM/VRAM fit and Discover badge.
@@ -505,3 +517,14 @@ Engine correctness remains the prerequisite: without verifiable parity with a re
 The GUI can become the decisive adoption factor, but only after the engine is solid. In-app guides and compatibility badges must not anticipate estimates Phase 5 cannot yet verify.
 
 How to close the open gates: use the shipped code to produce test models for external evaluations (7B/10 models/70B), add the comparison, run Ollama/LM Studio on a dedicated machine and document the results; then publish a 2026-12-XX review.
+
+## 12. Online research — 21 December 2026 — what to add next
+
+The research read the llama.cpp release notes (v0.9.0, v1.1.0, v1.1.1, v1.2.0), the ggml v1.3.0 notes, the llama.cpp quantize README and the pmetal-gguf 0.9 documentation. Findings, in priority order:
+
+1. **Per-tensor bit-budget targeting (next candidate).** llama.cpp v1.1.0 (26 November 2026) adds automatic per-tensor quantization aimed at a size or average-bits-per-weight budget (`llama-quantize --target-size`, `--target-bpw`). RustBlock's `budget` planner only chooses one preset for the whole file. pmetal-gguf 0.9 ships `dynamic::DynamicQuantizer` (importance tiers, KL-style calibration and `target_bpw`), so a `budget --target-bpw/--target-size` mode that emits a per-tensor map and reuses the Phase 5 fit estimate is now feasible without new codecs. Sources: <https://github.com/ggml-org/llama.cpp/releases/tag/v1.1.0>, <https://forgepc.co.uk/how-to/how-to-quantize-gguf-target-size-llama-cpp>.
+2. **Remaining IQ grid formats.** llama.cpp still lists IQ1_S, IQ1_M, IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS, IQ3_S, IQ4_XS and IQ4_NL as quantization types. IQ4_NL/IQ4_XS are now implemented here; IQ1/IQ2/IQ3 need the reference grid-neighbour search, which pmetal-gguf 0.9 exposes only as decode tables. Keep them read-only until that encoder exists. Source: <https://github.com/ggml-org/llama.cpp/blob/master/src/llama-quant.cpp>.
+3. **Missing llama.cpp presets built from existing codecs.** `Q3_K_L` and the IQ3 mixes combine types RustBlock already encodes (Q3_K/Q4_K/Q5_K); adding them is a recipe-table change plus parity coverage. `MXFP4_MOE`/`NVFP4_MOE` (llama.cpp PR #26869) need an MoE-specific layout and have no pmetal-gguf 0.9 encoder yet. Sources: <https://github.com/ggml-org/llama.cpp/pull/26869>, <https://github.com/ggml-org/llama.cpp/blob/master/tools/quantize/README.md>.
+4. **OCP FP8 E4M3 as an importable GGUF source type.** llama.cpp v0.9.0 (4 November 2026) added an OCP FP8 E4M3 tensor type. RustBlock already dequantizes FP8 from Hugging Face safetensors, but not from a GGUF source. Low priority until such GGUFs become common. Source: <https://ajayk.sh/blog/llm-quantization-explained-gguf-awq-fp8-2026>.
+5. **PTQ1_0 moves upstream.** ggml v1.3.0 / llama.cpp v1.2.0 (16 December 2026) add `GGML_TYPE_PTQ1_0` at group size 128. Newer runtimes may load PTQ1_0 natively; the lossless Q2_0 reblock stays the portable path for older runtimes and existing Prism files. Sources: <https://github.com/ggml-org/ggml/releases/tag/v1.3.0>, <https://github.com/ggml-org/llama.cpp/releases/tag/v1.2.0>.
+6. **Not planned here.** llama.cpp v1.2.0 service mode (`llama service`, `--service-sock`) and new model architectures are runtime features, not GGUF file-toolkit features.

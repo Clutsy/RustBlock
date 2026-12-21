@@ -86,6 +86,9 @@ enum Command {
         /// Top fraction of tensors promoted to a higher-precision type.
         #[arg(long, default_value_t = 0.2)]
         imatrix_percentile: f32,
+        /// Write the names of tensors that received importance weights.
+        #[arg(long = "dump-imatrix-applied", value_name = "FILE")]
+        dump_imatrix_applied: Option<PathBuf>,
         /// Print machine-readable JSON on stdout.
         #[arg(long)]
         json: bool,
@@ -185,6 +188,10 @@ pub(crate) enum TargetArg {
     Q5KS,
     #[value(name = "q6_k")]
     Q6K,
+    #[value(name = "iq4_nl")]
+    Iq4Nl,
+    #[value(name = "iq4_xs")]
+    Iq4Xs,
     #[value(name = "tq1_0")]
     Tq1_0,
     #[value(name = "tq2_0")]
@@ -220,6 +227,8 @@ impl From<TargetArg> for Target {
             TargetArg::Q4KS => Target::Q4K,
             TargetArg::Q5KS => Target::Q5K,
             TargetArg::Q6K => Target::Q6K,
+            TargetArg::Iq4Nl => Target::Iq4Nl,
+            TargetArg::Iq4Xs => Target::Iq4Xs,
             TargetArg::Tq1_0 => Target::Tq1_0,
             TargetArg::Tq2_0 => Target::Tq2_0,
             TargetArg::Mxfp4 => Target::Mxfp4,
@@ -247,6 +256,7 @@ fn main() -> Result<()> {
             allow_requantize,
             imatrix,
             imatrix_percentile,
+            dump_imatrix_applied,
             json,
         } => {
             let mut overrides = Vec::new();
@@ -279,6 +289,7 @@ fn main() -> Result<()> {
                 dump_tensor_types: dump_tensor_types.as_deref(),
                 imatrix: matrix.as_ref(),
                 imatrix_percentile,
+                dump_imatrix_applied: dump_imatrix_applied.as_deref(),
                 as_json: json,
             })
         }
@@ -515,6 +526,7 @@ struct ConvertCli<'a> {
     dump_tensor_types: Option<&'a Path>,
     imatrix: Option<&'a ImportanceMatrix>,
     imatrix_percentile: f32,
+    dump_imatrix_applied: Option<&'a Path>,
     as_json: bool,
 }
 
@@ -531,6 +543,7 @@ fn convert_cmd(args: ConvertCli<'_>) -> Result<()> {
         dump_tensor_types,
         imatrix,
         imatrix_percentile,
+        dump_imatrix_applied,
         as_json,
     } = args;
     if target == Target::Reblock && (!overrides.is_empty() || dump_tensor_types.is_some()) {
@@ -577,6 +590,28 @@ fn convert_cmd(args: ConvertCli<'_>) -> Result<()> {
         ));
     };
 
+    let imatrix_weighted = if let Some(matrix) = imatrix {
+        Some(
+            rustblock_core::imatrix_weighted_tensors(input, target, overrides, matrix)
+                .with_context(|| {
+                    format!(
+                        "cannot evaluate the importance matrix for '{}'",
+                        input.display()
+                    )
+                })?,
+        )
+    } else {
+        None
+    };
+    if let Some(path) = dump_imatrix_applied {
+        let names = imatrix_weighted.as_deref().unwrap_or(&[]);
+        let mut text = names.join("\n");
+        if !names.is_empty() {
+            text.push('\n');
+        }
+        fs::write(path, text).with_context(|| format!("cannot write '{}'", path.display()))?;
+    }
+
     let report = if let Some(matrix) = imatrix {
         transcode_with_imatrix(
             input,
@@ -609,6 +644,7 @@ fn convert_cmd(args: ConvertCli<'_>) -> Result<()> {
             "new_data_size": report.new_data_size,
             "verify": format!("{:?}", report.verified).to_lowercase(),
             "elapsed_seconds": report.elapsed.as_secs_f64(),
+            "imatrix_weighted_tensors": imatrix_weighted,
         });
         println!("{}", serde_json::to_string_pretty(&value)?);
         return Ok(());
@@ -643,6 +679,9 @@ fn convert_cmd(args: ConvertCli<'_>) -> Result<()> {
         human_bytes(report.new_file_size)
     );
     println!("verify:    {:?}", report.verified);
+    if let Some(names) = &imatrix_weighted {
+        println!("imatrix:   {} tensors weighted by importance", names.len());
+    }
     println!("elapsed:   {}", human_duration(report.elapsed));
     Ok(())
 }

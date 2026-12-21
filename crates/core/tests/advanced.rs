@@ -4,9 +4,10 @@ use std::path::Path;
 use pmetal_gguf::imatrix::IMatrix;
 use pmetal_gguf::{GgufBuilder, MetadataValue};
 use rustblock_core::{
-    compare_quality, diff, estimate_fit, merge, merge_lora, plan_budget, render_chat_template,
-    retarget_tensors, sha256_file, split, transcode, validate_metadata, BudgetRequest,
-    ConvertOptions, FitRequest, Gguf, Hardware, ImportanceMatrix, LoraError, Target, VerifyMode,
+    compare_quality, diff, estimate_fit, imatrix_weighted_tensors, merge, merge_lora, plan_budget,
+    render_chat_template, retarget_tensors, sha256_file, split, transcode, transcode_with_imatrix,
+    validate_metadata, BudgetRequest, ConvertOptions, FitRequest, Gguf, Hardware, ImportanceMatrix,
+    LoraError, Target, VerifyMode,
 };
 
 fn build_model(path: &Path) {
@@ -429,6 +430,103 @@ fn metadata_validation_reports_bad_template_and_rope() {
         .issues
         .iter()
         .any(|issue| issue.key == "llama.rope.scaling.type"));
+}
+
+#[test]
+fn metadata_validation_checks_rope_pairs_and_head_bound() {
+    let dir = tempfile::tempdir().unwrap();
+    let odd = dir.path().join("odd-rope.gguf");
+    build_metadata_model(
+        &odd,
+        &[("llama.rope.dimension_count", MetadataValue::Uint32(15))],
+    );
+    let report = validate_metadata(&odd).unwrap();
+    assert!(report
+        .issues
+        .iter()
+        .any(|issue| issue.key == "llama.rope.dimension_count" && issue.message.contains("even")));
+
+    // Default fixture: embedding 64 / 4 heads = 16 dimensions per head.
+    let too_large = dir.path().join("large-rope.gguf");
+    build_metadata_model(
+        &too_large,
+        &[("llama.rope.dimension_count", MetadataValue::Uint32(32))],
+    );
+    let report = validate_metadata(&too_large).unwrap();
+    assert!(report.issues.iter().any(
+        |issue| issue.key == "llama.rope.dimension_count" && issue.message.contains("exceeds")
+    ));
+
+    let explicit = dir.path().join("explicit-key-length.gguf");
+    build_metadata_model(
+        &explicit,
+        &[
+            ("llama.rope.dimension_count", MetadataValue::Uint32(64)),
+            ("llama.attention.key_length", MetadataValue::Uint32(128)),
+        ],
+    );
+    let report = validate_metadata(&explicit).unwrap();
+    assert!(report.is_ok(), "unexpected issues: {:?}", report.issues);
+}
+
+#[test]
+fn imatrix_weights_reach_iq4_xs_quantizer_and_are_reported() {
+    use std::collections::BTreeMap;
+
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("source.gguf");
+    let weighted = dir.path().join("weighted-iq4-xs.gguf");
+    let plain = dir.path().join("plain-iq4-xs.gguf");
+    let mut builder = GgufBuilder::new();
+    builder.add_metadata(
+        "general.architecture",
+        MetadataValue::String("llama".to_string()),
+    );
+    let values: Vec<f32> = (0..512)
+        .map(|i| ((i as f32 * 0.011).sin() * 2.0) + (i as f32 * 0.0005))
+        .collect();
+    // GgufBuilder takes dimensions outermost first and writes them reversed
+    // into the GGUF header, so the stored row length is 256.
+    builder.add_f32_tensor("w", vec![2, 256], values);
+    let mut file = File::create(&source).unwrap();
+    builder.write(&mut file).unwrap();
+    file.sync_all().unwrap();
+
+    let weights: Vec<f32> = (0..256).map(|i| 1.0 + i as f32 * 0.01).collect();
+    let mut data = BTreeMap::new();
+    data.insert("w".to_string(), weights);
+    let matrix = ImportanceMatrix {
+        data,
+        ncalls: BTreeMap::new(),
+        dataset: None,
+    };
+
+    let options = ConvertOptions {
+        verify: VerifyMode::Full,
+        ..Default::default()
+    };
+    transcode_with_imatrix(
+        &source,
+        &weighted,
+        Target::Iq4Xs,
+        options,
+        &[],
+        &matrix,
+        0.0,
+        None,
+    )
+    .unwrap();
+    transcode(&source, &plain, Target::Iq4Xs, options, None).unwrap();
+
+    let reported = imatrix_weighted_tensors(&source, Target::Iq4Xs, &[], &matrix).unwrap();
+    assert_eq!(reported, vec!["w".to_string()]);
+    let g = Gguf::open(&weighted).unwrap();
+    assert_eq!(g.tensors[0].ty, 23);
+
+    let quality = compare_quality(&source, &weighted, Some(&matrix)).unwrap();
+    assert!(quality.weighted_snr_db.is_some());
+    assert!(quality.meets_snr(5.0));
+    assert!(!quality.meets_snr(1_000_000.0));
 }
 
 #[test]

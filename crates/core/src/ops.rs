@@ -497,6 +497,7 @@ pub fn validate_metadata(path: &Path) -> Result<MetadataValidation, OpsError> {
             validate_positive_scalar(&mut validation, key, value, "rope original context length");
         } else if key.ends_with(".rope.dimension_count") {
             validate_positive_scalar(&mut validation, key, value, "rope dimension count");
+            validate_rope_pairs(&mut validation, &content, key, value);
         } else if key.ends_with(".rope.scaling.type") {
             match value {
                 MetadataValue::String(kind)
@@ -638,6 +639,65 @@ fn metadata_numbers(value: &MetadataValue) -> Option<Vec<f64>> {
     match value {
         MetadataValue::Array(values) => values.iter().map(metadata_number).collect(),
         other => metadata_number(other).map(|value| vec![value]),
+    }
+}
+
+/// RoPE rotates pairs of dimensions: the rotation width must be a whole,
+/// even number of values and must fit inside the attention head. The actual
+/// pairing is still an integration check against a runtime; this catches
+/// metadata that cannot produce valid pairs at all.
+fn validate_rope_pairs(
+    validation: &mut MetadataValidation,
+    content: &GgufContent,
+    key: &str,
+    value: &MetadataValue,
+) {
+    let Some(dim) = metadata_number(value) else {
+        return;
+    };
+    if !dim.is_finite() || dim <= 0.0 {
+        return;
+    }
+    if dim.fract().abs() > f64::EPSILON {
+        validation.issues.push(ValidationIssue {
+            key: key.to_string(),
+            message: "rope dimension count must be a whole number".into(),
+        });
+        return;
+    }
+    if dim.round() as i64 % 2 != 0 {
+        validation.issues.push(ValidationIssue {
+            key: key.to_string(),
+            message: "rope dimension count must be even (rotation pairs)".into(),
+        });
+    }
+    let arch = key
+        .strip_suffix(".rope.dimension_count")
+        .unwrap_or_default();
+    let key_length = content
+        .get_metadata(&format!("{arch}.attention.key_length"))
+        .and_then(metadata_numbers)
+        .and_then(|values| values.into_iter().next());
+    let head_dim = key_length.or_else(|| {
+        let heads = content
+            .get_metadata(&format!("{arch}.attention.head_count"))
+            .and_then(metadata_numbers)
+            .and_then(|values| values.into_iter().next())?;
+        let embedding = content
+            .get_metadata(&format!("{arch}.embedding_length"))
+            .and_then(metadata_number)?;
+        (heads > 0.0).then_some(embedding / heads)
+    });
+    if let Some(max) = head_dim {
+        if dim > max {
+            validation.issues.push(ValidationIssue {
+                key: key.to_string(),
+                message: format!(
+                    "rope dimension count {:.0} exceeds the attention head dimension {:.0}",
+                    dim, max
+                ),
+            });
+        }
     }
 }
 

@@ -4,10 +4,10 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>RustBlock — native GGUF conversion, without the maze</title>
-  <meta name="description" content="RustBlock is a native desktop workbench for GGUF models on Windows, Linux and macOS: reblock Prism ternary files, quantize to 22 targets, verify every tensor and update over the air. No Python, no telemetry.">
+  <meta name="description" content="RustBlock is a native desktop workbench for GGUF models on Windows, Linux and macOS: reblock Prism ternary files, quantize to 24 targets, verify every tensor and update over the air. No Python, no telemetry.">
   <meta name="theme-color" content="#0e1012">
   <meta property="og:title" content="RustBlock — native GGUF conversion">
-  <meta property="og:description" content="Reblock, convert and quantize GGUF models on Windows, Linux and macOS. 22 targets, multicore conversion, per-tensor verification and GitHub OTA updates.">
+  <meta property="og:description" content="Reblock, convert and quantize GGUF models on Windows, Linux and macOS. 24 targets, multicore conversion, per-tensor verification and GitHub OTA updates.">
   <meta property="og:type" content="website">
   <meta property="og:image" content="/assets/app-convert.png">
   <meta name="twitter:card" content="summary_large_image">
@@ -55,7 +55,7 @@
         <p class="eyebrow">Native desktop app · no Python</p>
         <h1>Quantize without<br>the <em>maze.</em></h1>
         <div class="hero-grid">
-          <p class="hero-lede">RustBlock is a native workbench for GGUF models. Reblock Prism ternary files, convert floats, quantize to twenty-two targets and verify every tensor — before a single byte is replaced.</p>
+          <p class="hero-lede">RustBlock is a native workbench for GGUF models. Reblock Prism ternary files, convert floats, quantize to twenty-four targets and verify every tensor — before a single byte is replaced.</p>
           <div class="hero-actions">
             <a class="btn btn-dark" href="#download">
               <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3v9m0 0 3.6-3.6M10 12 6.4 8.4M4 16h12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
@@ -74,7 +74,7 @@
             <span>RustBlock / Convert</span>
             <span>3 selected · 17.6 GiB queued · F16</span>
           </div>
-          <img src="/assets/app-convert.png" alt="RustBlock Convert view with three GGUF models queued, a twenty-two target grid and verification settings" width="1320" height="720" fetchpriority="high">
+          <img src="/assets/app-convert.png" alt="RustBlock Convert view with three GGUF models queued, a twenty-four target grid and verification settings" width="1320" height="720" fetchpriority="high">
           <figcaption>
             <span>Queue, target grid and verification in one window.</span>
             <span class="stage-live"><i aria-hidden="true"></i> native UI</span>
@@ -86,7 +86,7 @@
     <section class="stats" aria-label="RustBlock at a glance">
       <div class="wrap stats-grid">
         <div class="stat">
-          <strong>22</strong>
+          <strong>24</strong>
           <span>output targets</span>
         </div>
         <div class="stat">
@@ -124,12 +124,12 @@
         <div class="bento">
           <article class="card card-dark card-targets" data-reveal>
             <span class="card-tag">01 / Formats</span>
-            <h3>Twenty-two ways out of a checkpoint.</h3>
-            <p>Lossless reblocking, floats, legacy quants, llama.cpp-compatible K-quants, ternary, FP4 and 1-bit. Real native encoders, all visible in one grid.</p>
+            <h3>Twenty-four ways out of a checkpoint.</h3>
+            <p>Lossless reblocking, floats, legacy quants, llama.cpp-compatible K-quants, non-linear IQ4, ternary, FP4 and 1-bit. Real native encoders, all visible in one grid.</p>
             <ul class="chip-row" aria-label="A selection of output targets">
               <li>Reblock</li><li>F32</li><li>F16</li><li>BF16</li><li>Q8_0</li><li>Q6_K</li>
-              <li>Q5_K_M</li><li>Q4_K_M</li><li>Q3_K_M</li><li>TQ2_0</li><li>MXFP4</li><li>NVFP4</li>
-              <li class="chip-more">+10 more</li>
+              <li>Q5_K_M</li><li>Q4_K_M</li><li>IQ4_NL</li><li>IQ4_XS</li><li>TQ2_0</li><li>MXFP4</li><li>NVFP4</li>
+              <li class="chip-more">+11 more</li>
             </ul>
           </article>
 
@@ -217,8 +217,8 @@
       <div class="wrap targets-grid">
         <div class="targets-copy">
           <p class="eyebrow eyebrow-light">Output formats</p>
-          <h2>Twenty-two<br>ways <em>out.</em></h2>
-          <p>Every target is a native encoder, not a placeholder. Reblock is a lossless conversion; F32/F16/BF16 change precision; K-quants and ternary targets are lossy compression and follow llama.cpp's mixed recipes where applicable. Check the files you want, choose one format in the right rail, and start; the batch converts only the checked files. IQ files can be read as sources; ternary and FP4 outputs need a matching runtime.</p>
+          <h2>Twenty-four<br>ways <em>out.</em></h2>
+          <p>Every target is a native encoder, not a placeholder. Reblock is a lossless conversion; F32/F16/BF16 change precision; K-quants, IQ4_NL/IQ4_XS and ternary targets are lossy compression and follow llama.cpp's mixed recipes where applicable. Check the files you want, choose one format in the right rail, and start; the batch converts only the checked files. The lower-bit IQ1/IQ2/IQ3 files can be read as sources; ternary and FP4 outputs need a matching runtime.</p>
           <a class="text-link text-link-light" href="https://github.com/Clutsy/RustBlock#what-it-can-do" target="_blank" rel="noreferrer">Full target reference <span aria-hidden="true">↗</span></a>
         </div>
         <div class="target-groups">
@@ -237,6 +237,10 @@
           <div class="target-group">
             <h3>Ternary</h3>
             <ul><li>TQ1_0</li><li>TQ2_0</li></ul>
+          </div>
+          <div class="target-group">
+            <h3>IQ non-linear</h3>
+            <ul><li>IQ4_NL</li><li>IQ4_XS</li></ul>
           </div>
           <div class="target-group">
             <h3>Block float</h3>
@@ -263,7 +267,7 @@
             </li>
             <li>
               <span class="step-number">02</span>
-              <div><h3>Select and pick a format</h3><p>Click the checkbox on each file you want, or use <strong>Select all</strong>. All twenty-two formats are visible in the right rail at once, with delayed hover notes and a recipe engine that follows llama.cpp's mixed K-quant rules. The checked files share that format.</p></div>
+              <div><h3>Select and pick a format</h3><p>Click the checkbox on each file you want, or use <strong>Select all</strong>. All twenty-four formats are visible in the right rail at once, with delayed hover notes and a recipe engine that follows llama.cpp's mixed K-quant rules. The checked files share that format.</p></div>
             </li>
             <li>
               <span class="step-number">03</span>

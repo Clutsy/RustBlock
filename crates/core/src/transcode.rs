@@ -7,7 +7,7 @@
 //!   (delegated to the proven [`crate::convert`] path);
 //! * float conversion between F32, F16 and BF16;
 //! * dequantization/requantization to Q4_0/Q4_1, Q5_0/Q5_1, Q8_0, the
-//!   K-quant family, TQ1_0/TQ2_0, MXFP4/NVFP4 and Q1_0.
+//!   K-quant family, IQ4_NL/IQ4_XS, TQ1_0/TQ2_0, MXFP4/NVFP4 and Q1_0.
 //!
 //! All metadata and the source file are preserved byte-for-byte except for the
 //! fixed-width header fields that must change (tensor type, tensor offset,
@@ -67,6 +67,10 @@ pub enum Target {
     Q5K,
     /// 6-bit K-quant.
     Q6K,
+    /// 4-bit non-linear quantization with 32-value blocks (IQ4_NL).
+    Iq4Nl,
+    /// 4-bit non-linear quantization with 256-value superblocks (IQ4_XS).
+    Iq4Xs,
     /// Mixed 3-bit K-quant preset (llama.cpp Q3_K_M).
     Q3KM,
     /// Mixed 4-bit K-quant preset (llama.cpp Q4_K_M).
@@ -147,7 +151,7 @@ impl std::fmt::Display for Target {
 }
 
 impl Target {
-    pub const ALL: [Target; 22] = [
+    pub const ALL: [Target; 24] = [
         Target::Reblock,
         Target::F32,
         Target::F16,
@@ -162,6 +166,8 @@ impl Target {
         Target::Q4K,
         Target::Q5K,
         Target::Q6K,
+        Target::Iq4Nl,
+        Target::Iq4Xs,
         Target::Q3KM,
         Target::Q4KM,
         Target::Q5KM,
@@ -188,6 +194,8 @@ impl Target {
             Target::Q4K => "Q4_K_S",
             Target::Q5K => "Q5_K_S",
             Target::Q6K => "Q6_K",
+            Target::Iq4Nl => "IQ4_NL",
+            Target::Iq4Xs => "IQ4_XS",
             Target::Q3KM => "Q3_K_M",
             Target::Q4KM => "Q4_K_M",
             Target::Q5KM => "Q5_K_M",
@@ -215,6 +223,8 @@ impl Target {
             Target::Q4K => "Quantize to Q4_K_S (uniform 4-bit K-quant)",
             Target::Q5K => "Quantize to Q5_K_S (uniform 5-bit K-quant)",
             Target::Q6K => "Quantize to Q6_K (6-bit K-quant)",
+            Target::Iq4Nl => "Quantize to IQ4_NL (4-bit non-linear)",
+            Target::Iq4Xs => "Quantize to IQ4_XS (4-bit non-linear, compact)",
             Target::Q3KM => "Quantize to Q3_K_M (mixed 3-bit K-quant)",
             Target::Q4KM => "Quantize to Q4_K_M (mixed 4-bit K-quant)",
             Target::Q5KM => "Quantize to Q5_K_M (mixed 5-bit K-quant)",
@@ -270,6 +280,12 @@ impl Target {
             Target::Q6K => {
                 "6-bit K-quant. Near-F16 quality at a smaller size; usually the highest-quality practical quant."
             }
+            Target::Iq4Nl => {
+                "4-bit non-linear quantization. Each block of 32 weights stores a 4-bit index into a fixed table of 16 values spaced more finely near zero. The same size as Q4_0, but it reconstructs weights more closely and also works when a row is not a multiple of 256. An importance matrix sharpens the scale choice."
+            }
+            Target::Iq4Xs => {
+                "4-bit non-linear quantization with 256-weight superblocks and eight 6-bit sub-block scales. About 4.25 bits per weight: smaller than Q4_K_S with similar quality, and it benefits most from an importance matrix. Rows must be a multiple of 256 values; other shapes fall back to IQ4_NL."
+            }
             Target::Q3KM => {
                 "Mixed Q3_K_M preset matching llama.cpp: the first two attention-value tensors use Q5_K, other attention values and most ffn_down tensors use Q4_K, early ffn_down tensors use Q5_K, attention output uses Q4_K, and output/tied embeddings use Q6_K."
             }
@@ -313,6 +329,8 @@ impl Target {
             Target::Q4K => Some(12),
             Target::Q5K => Some(13),
             Target::Q6K => Some(14),
+            Target::Iq4Nl => Some(20),
+            Target::Iq4Xs => Some(23),
             Target::Q3KM => Some(11),
             Target::Q4KM => Some(12),
             Target::Q5KM => Some(13),
@@ -346,6 +364,8 @@ impl Target {
                 | Target::Q4K
                 | Target::Q5K
                 | Target::Q6K
+                | Target::Iq4Nl
+                | Target::Iq4Xs
                 | Target::Q3KM
                 | Target::Q4KM
                 | Target::Q5KM
@@ -401,6 +421,8 @@ impl Target {
             Target::Q4K => Some(14),
             Target::Q5K => Some(16),
             Target::Q6K => Some(18),
+            Target::Iq4Nl => Some(25),
+            Target::Iq4Xs => Some(30),
             Target::Q3KM => Some(12),
             Target::Q4KM => Some(15),
             Target::Q5KM => Some(17),
@@ -448,6 +470,18 @@ pub fn transcode_with_overrides(
     target: Target,
     opts: ConvertOptions,
     overrides: &[TensorOverride],
+    on_progress: Option<&mut dyn FnMut(&Progress)>,
+) -> Result<Report, ConvertError> {
+    transcode_impl(input, output, target, opts, overrides, None, on_progress)
+}
+
+fn transcode_impl(
+    input: &Path,
+    output: &Path,
+    target: Target,
+    opts: ConvertOptions,
+    overrides: &[TensorOverride],
+    imatrix: Option<&ImportanceMatrix>,
     mut on_progress: Option<&mut dyn FnMut(&Progress)>,
 ) -> Result<Report, ConvertError> {
     if target == Target::Reblock && !overrides.is_empty() {
@@ -555,7 +589,8 @@ pub fn transcode_with_overrides(
             batch
                 .par_iter()
                 .map(|plan| {
-                    let bytes = encode_plan(&src, &g, plan, target, parallel_inner, threads)?;
+                    let bytes =
+                        encode_plan(&src, &g, plan, target, parallel_inner, threads, imatrix)?;
                     if bytes.len() as u64 != plan.new_size {
                         let t = &g.tensors[plan.index];
                         return Err(ConvertError::Codec(format!(
@@ -797,7 +832,8 @@ pub fn retarget_tensors(
             )?;
         } else {
             let target = target.expect("a copied tensor never needs an encoder");
-            let bytes = pool.install(|| encode_plan(&src, &g, plan, target, true, threads))?;
+            let bytes =
+                pool.install(|| encode_plan(&src, &g, plan, target, true, threads, None))?;
             if bytes.len() as u64 != plan.new_size {
                 return Err(ConvertError::Codec(format!(
                     "tensor '{}' encoded to {} bytes, expected {}",
@@ -921,7 +957,52 @@ pub fn transcode_with_imatrix(
             .type_overrides(&g.tensors, target, percentile)
             .map_err(|error| ConvertError::Codec(error.to_string()))?,
     );
-    transcode_with_overrides(input, output, target, opts, &combined, on_progress)
+    transcode_impl(
+        input,
+        output,
+        target,
+        opts,
+        &combined,
+        Some(imatrix),
+        on_progress,
+    )
+}
+
+/// Names of the tensors whose encoder receives importance weights from
+/// `imatrix` for this conversion. Tensors that are copied, use a type without
+/// weighted scale search, or carry a matrix of incompatible length are left
+/// out. The list matches what [`transcode_with_imatrix`] actually applies.
+pub fn imatrix_weighted_tensors(
+    input: &Path,
+    target: Target,
+    overrides: &[TensorOverride],
+    imatrix: &ImportanceMatrix,
+) -> Result<Vec<String>, ConvertError> {
+    if target == Target::Reblock {
+        return Ok(Vec::new());
+    }
+    let g = Gguf::open(input)?;
+    let (context, metas) = recipe::analyze_tensors(&g.tensors);
+    let mut weighted = Vec::new();
+    for (tensor, meta) in g.tensors.iter().zip(metas.iter()) {
+        let out_ty = recipe::select_type(target, tensor, meta, &context, overrides)
+            .and_then(Target::type_id)
+            .unwrap_or(tensor.ty);
+        if out_ty == tensor.ty {
+            continue;
+        }
+        let total = tensor.element_count();
+        if tensor_importance(imatrix, tensor, total).is_none() {
+            continue;
+        }
+        let Ok(dtype) = GgmlType::try_from(out_ty) else {
+            continue;
+        };
+        if quantize::uses_importance(dtype) {
+            weighted.push(tensor.name.clone());
+        }
+    }
+    Ok(weighted)
 }
 
 /// Number of workers for one conversion. The explicit environment override is
@@ -977,6 +1058,7 @@ fn encode_plan(
     target: Target,
     parallel_inner: bool,
     threads: usize,
+    imatrix: Option<&ImportanceMatrix>,
 ) -> Result<Vec<u8>, ConvertError> {
     let tensor = &g.tensors[plan.index];
     if plan.copy_raw {
@@ -990,9 +1072,16 @@ fn encode_plan(
     }
 
     let total = tensor.element_count();
+    let row_len = tensor_row_len(tensor, total).unwrap_or(total).max(1);
+    let weights = imatrix.and_then(|matrix| tensor_importance(matrix, tensor, total));
     let (source_block, _) = source_layout(tensor)?;
     let target_block = type_info(plan.out_ty).map(|info| info.block).unwrap_or(1);
-    let unit = lcm(source_block, target_block).max(1);
+    let row_aware = matches!(plan.out_ty, 20 | 23);
+    let mut unit = lcm(source_block, target_block).max(1);
+    if row_aware {
+        // IQ4_NL and IQ4_XS scale whole rows: a span must not cut a row.
+        unit = lcm(unit, row_len).max(1);
+    }
     // Give the pool enough independent spans even for one medium-sized
     // tensor. A fixed 1M-element chunk left most cores idle on 2M-value
     // tensors; this targets at least two spans per worker while keeping reads
@@ -1002,7 +1091,7 @@ fn encode_plan(
         .div_ceil((threads.max(1) as u64).saturating_mul(2))
         .max(unit);
     let chunk = (desired.min(cap) / unit).max(1) * unit;
-    if parallel_inner && total > chunk {
+    if parallel_inner && weights.is_none() && total > chunk {
         let chunks = total.div_ceil(chunk);
         let parts: Vec<Result<Vec<u8>, ConvertError>> = (0..chunks)
             .into_par_iter()
@@ -1026,7 +1115,35 @@ fn encode_plan(
     let mut raw = vec![0u8; source_size as usize];
     read_exact_at(src, g.data_start + tensor.offset, &mut raw)?;
     let values = decode_tensor(&raw, tensor)?;
-    encode_values(&values, target, plan.out_ty, tensor)
+    encode_values(&values, target, plan.out_ty, tensor, weights, row_len)
+}
+
+fn tensor_row_len(tensor: &TensorInfo, total: u64) -> Option<u64> {
+    let row = tensor
+        .dims
+        .first()
+        .copied()
+        .filter(|value| *value > 0)
+        .unwrap_or(total);
+    (row > 0 && total.is_multiple_of(row)).then_some(row)
+}
+
+fn tensor_importance<'a>(
+    matrix: &'a ImportanceMatrix,
+    tensor: &TensorInfo,
+    total: u64,
+) -> Option<&'a [f32]> {
+    let weights = matrix.data.get(&tensor.name)?;
+    if weights.is_empty() {
+        return None;
+    }
+    let row = tensor_row_len(tensor, total)?;
+    if !(weights.len() as u64).is_multiple_of(row) {
+        return None;
+    }
+    let rows = total / row;
+    let slices = weights.len() as u64 / row;
+    rows.is_multiple_of(slices).then_some(weights.as_slice())
 }
 
 fn encode_span(
@@ -1048,7 +1165,9 @@ fn encode_span(
     let mut raw = vec![0u8; byte_len as usize];
     read_exact_at(src, g.data_start + tensor.offset + byte_start, &mut raw)?;
     let values = decode_chunk(&raw, tensor, element_count)?;
-    encode_values(&values, target, plan.out_ty, tensor)
+    let total = tensor.element_count();
+    let row_len = tensor_row_len(tensor, total).unwrap_or(total).max(1);
+    encode_values(&values, target, plan.out_ty, tensor, None, row_len)
 }
 
 fn source_layout(tensor: &TensorInfo) -> Result<(u64, u64), ConvertError> {
@@ -1309,7 +1428,9 @@ fn decode_tensor(raw: &[u8], t: &TensorInfo) -> Result<Vec<f32>, ConvertError> {
             t.name
         )));
     }
-    let shape: Vec<i32> = t.dims.iter().map(|d| *d as i32).collect();
+    // GGUF stores dimensions innermost first; the decoder expects row-major
+    // shape (outermost dimension first) so that the last entry is the row.
+    let shape: Vec<i32> = t.dims.iter().rev().map(|d| *d as i32).collect();
     dequant::dequantize(raw, dtype, &shape)
         .map_err(|e| ConvertError::Codec(format!("cannot decode tensor '{}': {e}", t.name)))
 }
@@ -1333,7 +1454,20 @@ fn encode_values(
     target: Target,
     out_ty: u32,
     t: &TensorInfo,
+    importance: Option<&[f32]>,
+    row_len: u64,
 ) -> Result<Vec<u8>, ConvertError> {
+    let dtype = || {
+        GgmlType::try_from(out_ty)
+            .map_err(|_| ConvertError::Codec(format!("no codec for tensor type {out_ty}")))
+    };
+    let quantize_error = |error| {
+        ConvertError::Codec(format!(
+            "cannot quantize tensor '{}' to {}: {error}",
+            t.name,
+            target.short()
+        ))
+    };
     match out_ty {
         0 => Ok(values.iter().flat_map(|v| v.to_le_bytes()).collect()),
         1 => Ok(values
@@ -1344,32 +1478,31 @@ fn encode_values(
             .iter()
             .flat_map(|v| bf16::from_f32(*v).to_bits().to_le_bytes())
             .collect()),
-        2 => Ok(encode_q4_0(values)),
-        6 => Ok(encode_q5_0(values)),
         8 => Ok(encode_q8_0(values)),
-        13 => Ok(encode_q5k(values)),
-        3 | 7 | 34 | 35 | 39 | 40 | 41 => {
-            let dtype = GgmlType::try_from(out_ty)
-                .map_err(|_| ConvertError::Codec(format!("no codec for tensor type {out_ty}")))?;
-            quantize::quantize(values, dtype).map_err(|e| {
-                ConvertError::Codec(format!(
-                    "cannot quantize tensor '{}' to {}: {e}",
-                    t.name,
-                    target.short()
-                ))
-            })
+        2 | 6 if importance.is_none() => Ok(if out_ty == 2 {
+            encode_q4_0(values)
+        } else {
+            encode_q5_0(values)
+        }),
+        // IQ4_NL/IQ4_XS always quantize whole rows. The other types switch to
+        // the row-aware, importance-weighted entry point when weights arrive.
+        2 | 3 | 6 | 7 | 10..=14 | 20 | 23 => {
+            let row = row_len.max(1) as usize;
+            let per_row = if importance.is_some() || matches!(out_ty, 20 | 23) {
+                if row == 0 || !values.len().is_multiple_of(row) {
+                    return Err(ConvertError::Codec(format!(
+                        "tensor '{}' does not divide into rows of {row} values for {}",
+                        t.name,
+                        target.short()
+                    )));
+                }
+                row
+            } else {
+                values.len().max(1)
+            };
+            quantize::quantize_tensor(values, dtype()?, per_row, importance).map_err(quantize_error)
         }
-        10..=14 => {
-            let dtype = GgmlType::try_from(out_ty)
-                .map_err(|_| ConvertError::Codec(format!("no codec for tensor type {out_ty}")))?;
-            quantize::quantize(values, dtype).map_err(|e| {
-                ConvertError::Codec(format!(
-                    "cannot quantize tensor '{}' to {}: {e}",
-                    t.name,
-                    target.short()
-                ))
-            })
-        }
+        34 | 35 | 39 | 40 | 41 => quantize::quantize(values, dtype()?).map_err(quantize_error),
         _ => Err(ConvertError::UnsupportedTensor {
             name: t.name.clone(),
             ty: out_ty,
@@ -1430,98 +1563,6 @@ fn encode_q5_0(values: &[f32]) -> Vec<u8> {
         for i in 0..16 {
             out.push((q[i] & 0x0f) | ((q[i + 16] & 0x0f) << 4));
         }
-    }
-    out
-}
-
-/// Q5_K packed directly instead of relying on pmetal's Q5K quantizer, whose
-/// high-bit layout is incompatible with its own decoder in 0.5.0. The layout
-/// here follows the GGUF Q5_K block: d, dmin, 12 packed 6-bit scale/min pairs,
-/// 32 high-bit bytes, then 128 low-nibble bytes.
-fn encode_q5k(values: &[f32]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(values.len() / 256 * 176);
-    for block in values.as_chunks::<256>().0 {
-        let mut scales = [0u8; 8];
-        let mut mins = [0u8; 8];
-        let mut q = [0u8; 256];
-        let mut block_scale = 0f32;
-        let mut block_min = 0f32;
-
-        for chunk in block.as_chunks::<32>().0 {
-            let min = chunk.iter().fold(0f32, |m, v| m.min(*v));
-            let max = chunk.iter().fold(f32::NEG_INFINITY, |m, v| m.max(*v));
-            let scale = (max - min) / 31.0;
-            block_scale = block_scale.max(scale);
-            block_min = block_min.max(-min);
-        }
-
-        let d = f16::from_f32(block_scale / 63.0);
-        let dmin = f16::from_f32(block_min / 63.0);
-        for (j, chunk) in block.as_chunks::<32>().0.iter().enumerate() {
-            let min = chunk.iter().fold(0f32, |m, v| m.min(*v));
-            let max = chunk.iter().fold(f32::NEG_INFINITY, |m, v| m.max(*v));
-            let scale = (max - min) / 31.0;
-            let sc = if d.to_f32() > 0.0 {
-                (scale / d.to_f32()).round().clamp(0.0, 63.0) as u8
-            } else {
-                0
-            };
-            let m = if dmin.to_f32() > 0.0 {
-                (-min / dmin.to_f32()).round().clamp(0.0, 63.0) as u8
-            } else {
-                0
-            };
-            scales[j] = sc;
-            mins[j] = m;
-            let actual_d = d.to_f32() * sc as f32;
-            let actual_min = dmin.to_f32() * m as f32;
-            for (i, value) in chunk.iter().enumerate() {
-                let code = if actual_d > 0.0 {
-                    ((*value + actual_min) / actual_d).round().clamp(0.0, 31.0) as u8
-                } else {
-                    0
-                };
-                q[j * 32 + i] = code;
-            }
-        }
-
-        let mut packed_scales = [0u8; 12];
-        for j in 0..4 {
-            packed_scales[j] = scales[j] & 0x3f;
-            packed_scales[j + 4] = mins[j] & 0x3f;
-        }
-        for j in 4..8 {
-            packed_scales[j + 4] = (scales[j] & 0x0f) | ((mins[j] & 0x0f) << 4);
-            packed_scales[j - 4] |= (scales[j] >> 4) << 6;
-            packed_scales[j] |= (mins[j] >> 4) << 6;
-        }
-
-        let mut qh = [0u8; 32];
-        let mut qs = [0u8; 128];
-        for n in (0..256).step_by(64) {
-            let chunk = n / 64;
-            for half in 0..2 {
-                for l in 0..32 {
-                    let code = q[n + half * 32 + l];
-                    let low = code & 0x0f;
-                    let idx = chunk * 32 + half * 16 + l / 2;
-                    if l % 2 == 0 {
-                        qs[idx] |= low;
-                    } else {
-                        qs[idx] |= low << 4;
-                    }
-                    if code & 0x10 != 0 {
-                        qh[chunk * 8 + half * 4 + l / 8] |= 1 << (l % 8);
-                    }
-                }
-            }
-        }
-
-        out.extend_from_slice(&d.to_bits().to_le_bytes());
-        out.extend_from_slice(&dmin.to_bits().to_le_bytes());
-        out.extend_from_slice(&packed_scales);
-        out.extend_from_slice(&qh);
-        out.extend_from_slice(&qs);
     }
     out
 }
@@ -1839,7 +1880,7 @@ mod tests {
         let values: Vec<f32> = (0..512)
             .map(|i| ((i as f32 * 0.017).sin() * 2.5) + (i as f32 * 0.001))
             .collect();
-        let raw = encode_q5k(&values);
+        let raw = quantize::quantize(&values, GgmlType::Q5K).unwrap();
         assert_eq!(raw.len(), 352);
         let back = dequant::dequantize(&raw, GgmlType::Q5K, &[512]).unwrap();
         let max = values.iter().fold(0f32, |m, v| m.max(v.abs()));

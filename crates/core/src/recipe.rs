@@ -179,6 +179,8 @@ pub fn parse_tensor_type(name: &str) -> Option<Target> {
         "q4_k" | "q4_k_s" => Target::Q4K,
         "q5_k" | "q5_k_s" => Target::Q5K,
         "q6_k" => Target::Q6K,
+        "iq4_nl" => Target::Iq4Nl,
+        "iq4_xs" => Target::Iq4Xs,
         "q1_0" => Target::Q1_0,
         "tq1_0" => Target::Tq1_0,
         "tq2_0" => Target::Tq2_0,
@@ -405,6 +407,11 @@ fn fallback(chosen: Target, tensor: &TensorInfo) -> Target {
         Target::Q4K | Target::Q4KM => Target::Q5_0,
         Target::Q5K | Target::Q5KM => Target::Q5_1,
         Target::Q6K => Target::Q8_0,
+        // Unlike llama.cpp's Q4_0-style fallback, this engine cannot fall
+        // back to IQ4_NL for IQ4_XS rows shorter than 256 because every
+        // target selection still requires a whole number of 32-value blocks;
+        // a row the 32-value IQ4_NL cannot hold goes to F16 below.
+        Target::Iq4Xs => Target::Iq4Nl,
         _ => Target::F16,
     };
     if fits(fallback, tensor) {
@@ -776,5 +783,34 @@ mod tests {
         assert!(!use_more_bits(4, 32));
         assert!(use_more_bits(6, 32));
         assert!(use_more_bits(28, 32));
+    }
+
+    #[test]
+    fn iq4_targets_parse_and_xs_falls_back_to_nl_for_short_rows() {
+        assert_eq!(parse_tensor_type("iq4_nl"), Some(Target::Iq4Nl));
+        assert_eq!(parse_tensor_type("iq4_xs"), Some(Target::Iq4Xs));
+        let (context, metas) = dense_model();
+        let meta = metas[1];
+        let full = tensor("blk.0.attn_v.weight", 1);
+        assert_eq!(
+            select_type(Target::Iq4Xs, &full, &meta, &context, &[]),
+            Some(Target::Iq4Xs)
+        );
+        let short = TensorInfo {
+            dims: vec![128, 2],
+            ..tensor("blk.0.attn_v.weight", 2)
+        };
+        assert_eq!(
+            select_type(Target::Iq4Xs, &short, &meta, &context, &[]),
+            Some(Target::Iq4Nl)
+        );
+        let odd = TensorInfo {
+            dims: vec![100, 2],
+            ..tensor("blk.0.attn_v.weight", 2)
+        };
+        assert_eq!(
+            select_type(Target::Iq4Xs, &odd, &meta, &context, &[]),
+            Some(Target::F16)
+        );
     }
 }

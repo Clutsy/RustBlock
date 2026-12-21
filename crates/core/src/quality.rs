@@ -52,6 +52,12 @@ impl QualityReport {
     pub fn score(&self) -> f64 {
         self.weighted_snr_db.unwrap_or(self.mean_snr_db)
     }
+
+    /// True when the report's SNR score (importance-weighted when available,
+    /// otherwise the mean) reaches an explicit threshold in dB.
+    pub fn meets_snr(&self, threshold_db: f64) -> bool {
+        self.score() >= threshold_db
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -210,6 +216,8 @@ fn decode(
             .map(|chunk| f32::from_le_bytes(*chunk))
             .collect());
     }
+    // GgufContent already stores dimensions row-major (outermost first),
+    // which is the shape convention the decoder expects.
     let shape: Vec<i32> = info
         .dimensions
         .iter()
@@ -299,6 +307,25 @@ mod tests {
         let lines: Vec<&str> = csv.lines().collect();
         assert_eq!(lines.len(), 2);
         assert!(lines[1].starts_with("\"blk.0.a, b.weight\",F32,F16,8,"));
+    }
+
+    #[test]
+    fn explicit_snr_threshold_uses_the_weighted_score_when_present() {
+        let mut report = QualityReport {
+            source: "a.gguf".into(),
+            output: "b.gguf".into(),
+            tensors: Vec::new(),
+            total_elements: 0,
+            mean_rmse: 0.0,
+            mean_snr_db: 30.0,
+            mean_cosine: 1.0,
+            weighted_snr_db: Some(35.0),
+        };
+        assert!(report.meets_snr(34.0));
+        assert!(!report.meets_snr(36.0));
+        report.weighted_snr_db = None;
+        assert!(report.meets_snr(29.0));
+        assert!(!report.meets_snr(31.0));
     }
 }
 

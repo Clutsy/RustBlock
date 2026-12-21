@@ -29,6 +29,8 @@ Conversion is **multicore and memory-bounded**: independent tensors run in paral
 | **Q5_K_S** | Uniform 5-bit K-quant | No, lossy | Better quality than Q4_K_S at a larger size |
 | **Q5_K_M** | Mixed 5-bit K-quant preset | No, lossy | Better quality than Q4_K_M at a larger size |
 | **Q6_K** | 6-bit K-quant | No, lossy | Near-F16 quality at a smaller size |
+| **IQ4_NL** | 4-bit non-linear quant (32-value blocks) | No, lossy | Q4_0-sized non-linear quant that also works on shorter rows |
+| **IQ4_XS** | 4-bit non-linear quant with sub-block scales | No, lossy | Smaller than Q4_K_S with similar quality; best with an importance matrix |
 | **TQ1_0** | Ternary 1.69-bit | No, lossy | Tiny ternary models; experimental |
 | **TQ2_0** | Ternary 2.06-bit | No, lossy | Tiny ternary models; experimental |
 | **MXFP4** | 4-bit block float | No, lossy | Recent small/MoE runtimes; experimental |
@@ -37,7 +39,7 @@ Conversion is **multicore and memory-bounded**: independent tensors run in paral
 
 **Conversion is not compression.** Reblock is a lossless conversion: it changes the block layout and preserves every ternary value. F32, F16 and BF16 are precision conversions: they change the numeric representation, and F16/BF16 can round an F32 source. The Q* and TQ* targets are compression: they choose new, lower-precision weights and are intentionally lossy. The GUI labels the selected target as lossless conversion, precision conversion or lossy compression, and the start button follows that verb.
 
-The K-quant targets use **llama.cpp-compatible mixed recipes**. `Q4_K_M` and `Q5_K_M` promote attention values and `ffn_down` on the first/last eighth and every third tensor, exactly like `llama-quantize`; `Q3_K_M` uses the early-layer bumps; `Q2_K` uses the GQA-aware value rule. Output and tied embeddings use `Q6_K`. The `_S` targets stay uniform like `llama-quantize`: only the output tensor (and a tied token embedding) moves to `Q6_K`, and `Q4_K_S` promotes the first four attention-value tensors to `Q5_K`. Norms, MoE routers, SSM/hybrid state tensors and other non-quantizable tensors keep their source type. This is a recipe engine, not an importance-matrix calibration. IQ formats can be read as sources, but writing them requires an importance matrix and is intentionally not offered.
+The K-quant targets use **llama.cpp-compatible mixed recipes**. `Q4_K_M` and `Q5_K_M` promote attention values and `ffn_down` on the first/last eighth and every third tensor, exactly like `llama-quantize`; `Q3_K_M` uses the early-layer bumps; `Q2_K` uses the GQA-aware value rule. Output and tied embeddings use `Q6_K`. The `_S` targets stay uniform like `llama-quantize`: only the output tensor (and a tied token embedding) moves to `Q6_K`, and `Q4_K_S` promotes the first four attention-value tensors to `Q5_K`. Norms, MoE routers, SSM/hybrid state tensors and other non-quantizable tensors keep their source type. This is a recipe engine, not an importance-matrix calibration. **IQ4_NL and IQ4_XS** are written natively with a fixed non-linear lookup table (finer near zero), and accept an importance matrix; IQ4_XS falls back to IQ4_NL when a row is not a multiple of 256. The lower-bit IQ1/IQ2/IQ3 grid formats can be read as sources, but they are not offered as targets.
 
 Ternary, MXFP4, NVFP4 and Q1_0 are **real native targets**, not placeholders: the output is a valid GGUF that the matching runtime can load. They are extremely lossy on a dense model. TQ1_0/TQ2_0 are meant for models trained or distilled for ternary weights; MXFP4/NVFP4 need a recent runtime; Q1_0 is a last-resort size experiment. Use `Full` verification when you want RustBlock to decode the output again and compare it.
 
@@ -60,7 +62,7 @@ Both Prism layouts store the same 128 ternary weights and one fp16 scale per blo
 ![RustBlock Discover view](docs/gui-discover.png)
 
 - **Convert** view: drag & drop one or many `.gguf` files, or browse with the native file picker. The right rail keeps the default format, destination, verification and the **Tools → Apply LoRA** action together.
-- Choose any of the 22 targets with delayed hover descriptions. Every format is visible at once in a three-column grid — no collapsed “More formats” drawer. Hover a format for about half a second to see what it produces and whether it is a lossless conversion, a precision conversion or lossy compression. Float, legacy block, uniform and mixed K-quant, FP4 and 1-bit are grouped in the normal grid; **TQ1_0/TQ2_0 have their own ternary section** with a separate warning because ternary is a different use case, not a normal requant.
+- Choose any of the 24 targets with delayed hover descriptions. Every format is visible at once in a three-column grid — no collapsed “More formats” drawer. Hover a format for about half a second to see what it produces and whether it is a lossless conversion, a precision conversion or lossy compression. Float, legacy block, uniform and mixed K-quant, 4-bit non-linear IQ (IQ4_NL, IQ4_XS), FP4 and 1-bit are grouped in the normal grid; **TQ1_0/TQ2_0 have their own ternary section** with a separate warning because ternary is a different use case, not a normal requant.
 - **Selection drives the batch.** Every queue card has a checkbox, and the queue header has **Select all** with a live count of the checked files. The right rail holds the single **FORMAT** for the batch; the per-file target picker is gone. **Start conversion** and verification run only the checked files, and a mixed selection uses **Start batch** instead of claiming one operation.
 - **Prism ternary cards have no target menu.** A `PQ2_0`/`PTQ1_0` source always reblocks to `Q2_0`; the card shows a blinking **Q2_0** badge instead of a dropdown, so the lossless target cannot be changed by mistake.
 - Compact queue with live speed/ETA, per-file progress, **stop after the current file** and per-file removal.
@@ -135,7 +137,7 @@ first launch, right-click the app and choose **Open**, or run
 
 ## Install / build
 
-Requires Rust **1.92+**.
+Requires Rust **1.95+**.
 
 Linux also needs the GUI development libraries at build time:
 
@@ -232,7 +234,8 @@ rustblock lora base.gguf path/to/peft-adapter/ base-lora.gguf --scale 1.0
 ```text
 reblock | f32 | f16 | bf16 | q8_0 | q5_0 | q5_1 | q4_0 | q4_1 |
 q2_k | q3_k | q3_k_m | q3_k_s | q4_k | q4_k_m | q4_k_s |
-q5_k | q5_k_m | q5_k_s | q6_k | tq1_0 | tq2_0 | mxfp4 | nvfp4 | q1_0
+q5_k | q5_k_m | q5_k_s | q6_k | iq4_nl | iq4_xs |
+tq1_0 | tq2_0 | mxfp4 | nvfp4 | q1_0
 ```
 
 `q3_k`, `q4_k` and `q5_k` are aliases for the mixed `_M` presets, matching llama.cpp. Use the explicit `_S` names for uniform output.
@@ -246,7 +249,9 @@ Per-tensor rules and the effective map:
 --allow-requantize             permit already-quantized -> quantized output
 ```
 
-An explicit override is applied before the preset, and the first matching rule wins. Shape-incompatible choices fall back like llama.cpp (for example `Q4_K` -> `Q5_0` and `Q6_K` -> `Q8_0`). Without `--allow-requantize`, converting an already-quantized source to a different quantized type is refused rather than done silently.
+An explicit override is applied before the preset, and the first matching rule wins. Shape-incompatible choices fall back like llama.cpp (for example `Q4_K` -> `Q5_0`, `IQ4_XS` -> `IQ4_NL` for short rows, and `Q6_K` -> `Q8_0`). Without `--allow-requantize`, converting an already-quantized source to a different quantized type is refused rather than done silently.
+
+With `--imatrix FILE`, the top `--imatrix-percentile` (default 0.2) of tensors are promoted to a higher-precision type, and the per-channel importance weights are passed to the encoders that use them (Q4_0, Q4_1, Q5_0, Q5_1, Q2_K–Q6_K, IQ4_NL, IQ4_XS). The CLI reports how many tensors received weights; `--dump-imatrix-applied FILE` writes their names and `--json` includes `imatrix_weighted_tensors`.
 
 Other options:
 
@@ -266,7 +271,10 @@ rustblock budget model-F16.gguf --budget-gb 8 --context 4096
 rustblock budget model-F16.gguf --budget-gb 8 --output model-Q4_K_M.gguf
 rustblock kld model-Q4_K_M.gguf calibration.txt --base reference.kld
 rustblock kld model-F16.gguf calibration.txt --record reference.kld
+rustblock quality model-F16.gguf model-Q4_K_M.gguf --min-snr 25 --json
 ```
+
+`quality` prints mean RMSE, SNR and cosine plus the lowest-SNR tensors; `--csv FILE` writes the per-tensor rows. `--min-snr DB` is the explicit quality gate: it passes when the SNR score (importance-weighted when `--imatrix` is given, otherwise the mean) reaches the threshold, adds `score_snr_db`, `min_snr_db` and `snr_ok` to `--json`, and exits non-zero otherwise. There is no hidden default.
 
 Split/merge use a sidecar manifest and header so a split followed by merge is verified against the original SHA-256:
 
@@ -277,7 +285,7 @@ rustblock hash restored.gguf --expected <sha256>
 rustblock meta model.gguf --validate
 ```
 
-`meta --validate` compiles the Jinja chat template with minijinja (including block/expression syntax) and checks the rope/scaling parameters before a model is shipped. It does not execute the template with a real conversation or validate the rope pairs against a runtime.
+`meta --validate` compiles the Jinja chat template with minijinja (including block/expression syntax) and checks the rope/scaling parameters before a model is shipped, including that `rope.dimension_count` is a whole, even number (rotation pairs) and fits inside the attention head dimension. It does not execute the template with a real conversation or validate the rope pairs against a runtime.
 
 To execute the template with an explicit JSON context (the same shape a runtime receives):
 
@@ -316,7 +324,7 @@ Events are `start`, `progress`, `done`, `error` and, for a batch, `summary`; eac
 
 ## Supported sources and limits
 
-- GGUF **v3** files with `F32`, `F16`, `BF16`, `Q4_0`, `Q5_0`, `Q8_0`, K-quants, `Q2_0` and Prism `PQ2_0`/`PTQ1_0` tensors.
+- GGUF **v3** files with `F32`, `F16`, `BF16`, `Q4_0`, `Q5_0`, `Q8_0`, K-quants, IQ formats (read from any, write IQ4_NL/IQ4_XS), `Q2_0` and Prism `PQ2_0`/`PTQ1_0` tensors.
 - Prism `PTQ1_0` is converted losslessly to `Q2_0`; other ternary targets still require a float source, because changing the ternary layout is not the same as requantizing it.
 - Unknown tensor types are refused during conversion rather than guessed, but a downloaded model is not deleted just because this build cannot convert it.
 - **Native safetensors → GGUF covers LLaMA, Mistral, Mixtral, Qwen2 and Qwen3 dense/MoE checkpoints with BPE or SentencePiece tokenizers, including direct FP8/AWQ sources.** It does not cover every Hugging Face architecture or every quantized layout; unsupported cases fail explicitly or use the Python bridge.
@@ -344,7 +352,15 @@ Validated on 2026-11-19 on Ubuntu 24.04 (2 vCPU) against the pinned CPU build ll
 - **Resumable download:** `stories15M.gguf` (98,357,920 B) was interrupted at 31% with `stories15M.part` on disk, then resumed (`resumed: true`, first progress at byte 31,377,790), finished at the full size with SHA-256 `61b50d45…f3704a`, identical to a clean download and to the Hub `x-linked-etag`.
 - **Split/merge and metadata:** the same model was split into three 40 MiB shards and merged back; the result is byte-identical to the original (SHA-256 `61b50d45…f3704a`, confirmed by `hash --expected`). `meta --validate` passes on the file.
 
-Not validated in this environment: 7B/70B runtime, the 10-model fit comparison, numerical MTP/Hadamard execution, a full tensor-by-tensor AWQ comparison, and the 5-person usability study. These remain open in the roadmap; no large model artifacts are kept in the repository.
+Checked on 2026-12-21 (Windows, Rust 1.100, pmetal-gguf 0.9):
+
+- `cargo test --workspace` passes (core 50, advanced 14, end_to_end 8, transcode 17, GUI 33; the parity test stays ignored without llama-quantize).
+- **IQ4_NL and IQ4_XS:** synthetic F32 fixtures convert with full verification (`IQ4_NL` 18 bytes per 32-value block, `IQ4_XS` 136 bytes per 256-value block); a 128-value row falls back to IQ4_NL and an unaligned row to F16. Type ids 20/23 and file types 25/30 are written as in llama.cpp. The `quantize_parity` job against llama.cpp was not run for IQ targets, so byte-level parity with `llama-quantize` for IQ4_NL/IQ4_XS is not claimed.
+- **Importance weighting:** a synthetic 256-column matrix reaches the IQ4_XS encoder and is reported by `imatrix_weighted_tensors`; a weighted quality report exposes `weighted_snr_db`. Real imatrix fixtures remain an external gate.
+- **Quality gate and rope checks:** `meets_snr` behaviour is unit-tested; `meta --validate` rejects odd and oversized rope dimension counts. Neither was compared with a live runtime.
+- The GUI format grid and tooltips were compiled and view-tested, not inspected in a running window.
+
+Not validated in this environment: 7B/70B runtime, the 10-model fit comparison, numerical MTP/Hadamard execution, a full tensor-by-tensor AWQ comparison, IQ targets loaded in a real llama.cpp runtime, and the 5-person usability study. These remain open in the roadmap; no large model artifacts are kept in the repository.
 
 ## Tests
 
@@ -361,17 +377,17 @@ RUSTBLOCK_LLAMA_QUANTIZE=/path/to/llama-quantize \
 
 It quantizes a synthetic F16 GGUF with representative tensor names and compares the per-tensor type map with llama.cpp. Without the variable it reports a skip; the pinned reference build is not bundled.
 
-Coverage includes lossless PQ2_0/PTQ1_0 reblocking, exact F16 conversion, all target conversions, the Q2_K/Q3_K_M/Q4_K_M/Q5_K_M recipes, regex and file overrides, MoE/SSM protection, tied embeddings, shape fallback, requantization opt-in, mixed-preset end-to-end metadata, pure ternary output, parallel large-tensor conversion, alignment preservation, source immutability on error, dry-run, overwrite protection, download gating/validation, local HTTP range/hash tests, projector handling, cache quota trimming, budget fallback (including no-hardware and no-fit cases), exact split/merge SHA-256, sliding/MLA/SSM fit estimation, fit-badge classification, Jinja compilation/metadata validation, chat-template rendering with a JSON context, JSON-lines batch download events, native dense/MoE safetensors-to-GGUF conversion, SentencePiece vocabularies, E4M3FN boundary values, native AWQ/FP8 dequantization, border keying of the supplied wordmark, and WCAG AA contrast for the GUI palette.
+Coverage includes lossless PQ2_0/PTQ1_0 reblocking, exact F16 conversion, all target conversions (including IQ4_NL/IQ4_XS and their row fallbacks), imatrix-weighted quantization and applied-map reporting, explicit SNR thresholds, static rope-pair validation, the Q2_K/Q3_K_M/Q4_K_M/Q5_K_M recipes, regex and file overrides, MoE/SSM protection, tied embeddings, shape fallback, requantization opt-in, mixed-preset end-to-end metadata, pure ternary output, parallel large-tensor conversion, alignment preservation, source immutability on error, dry-run, overwrite protection, download gating/validation, local HTTP range/hash tests, projector handling, cache quota trimming, budget fallback (including no-hardware and no-fit cases), exact split/merge SHA-256, sliding/MLA/SSM fit estimation, fit-badge classification, Jinja compilation/metadata validation, chat-template rendering with a JSON context, JSON-lines batch download events, native dense/MoE safetensors-to-GGUF conversion, SentencePiece vocabularies, E4M3FN boundary values, native AWQ/FP8 dequantization, border keying of the supplied wordmark, and WCAG AA contrast for the GUI palette.
 
 ## Roadmap
 
 The approved phases 2–8, their current implementation status, dependencies and acceptance criteria are tracked in [docs/roadmap.md](docs/roadmap.md). Phase 1 is complete. Phase 8's implementation is complete for its declared architecture scope and was exercised against real checkpoints; a full tensor-by-tensor AWQ comparison remains open, so the phase is still marked partial.
 
-**Roadmap updated 2026-11-21 with a full-project review.** The statuses, evidence and open gates are consolidated in [docs/roadmap.md](docs/roadmap.md): the open gates are consolidated in the “Lavoro aperto” section, and today's improvements are listed in the header. Today's changes include: `metadata_set`/`prune` refuse input == output (no data loss), download falls back to a `Range` probe when a server rejects HEAD, CSV quality reports escape tensor names, the CLI `inspect` target count is corrected, and the GUI shows the output file name on completed jobs plus new help entries.
+**Roadmap updated 2026-12-21.** The statuses, evidence and open gates are consolidated in [docs/roadmap.md](docs/roadmap.md): the open gates are in the “Open work (external gates)” section, the latest changes are in the header, and section 12 records the online research on what to add next. The 21 December changes include native **IQ4_NL/IQ4_XS** targets, importance weights passed to the quantizers with an applied-map report, the explicit `quality --min-snr` gate, static rope-pair checks in `meta --validate`, and the move to pmetal-gguf 0.9 (Rust 1.95+). Earlier review changes include: `metadata_set`/`prune` refuse input == output (no data loss), download falls back to a `Range` probe when a server rejects HEAD, CSV quality reports escape tensor names, the CLI `inspect` target count is corrected, and the GUI shows the output file name on completed jobs plus new help entries.
 
 The GUI shows color-coded fit badges and uses the budget planner for the “Suggest a format” suggestion. On 2026-11-22 it was **rebuilt from scratch** on iced with a three-tab layout: Convert (queue manager with inline progress, a benchmark banner and job details), Discover (license display, richer cards, a queued download list, Hugging Face/ModelScope sources) and **Inspector** (facts, metadata and the tensor type histogram of a local GGUF). Settings, runtime deployment and the canvas-drawn window controls were added in the same pass, and the activity log has per-level filters. The remaining acceptance gates need external models, runtimes or user sessions: 7B/70B runtime, the 10-model fit comparison, real Ollama/LM Studio installation, numerical MTP/Hadamard execution, a tensor-by-tensor AWQ comparison and the 5-person usability study.
 
-The CLI now also exposes `quality`, `fit`, `split`, `merge`, `meta` (including `--render-template`), `prune`, `diff`, `hash`, `download` and `download-many` (with `--events`), `cache`, `install`, `quick-test`, `imatrix` and `from-safetensors`. GUI help/log, parameter popovers, fit badges, custom window controls and the `Ctrl+O`/`Ctrl+S`/`Ctrl+L`/`F1` shortcuts are available.
+The CLI now also exposes `quality` (including `--min-snr`), `fit`, `split`, `merge`, `meta` (including `--render-template`), `prune`, `diff`, `hash`, `download` and `download-many` (with `--events`), `cache`, `install`, `quick-test`, `imatrix` and `from-safetensors`. GUI help/log, parameter popovers, fit badges, custom window controls and the `Ctrl+O`/`Ctrl+S`/`Ctrl+L`/`F1` shortcuts are available.
 
 ## License
 

@@ -3798,6 +3798,8 @@ pub fn target_caption(target: Target) -> &'static str {
         Target::Q4K => "4-bit K-quant · balanced",
         Target::Q5K => "5-bit K-quant · high quality",
         Target::Q6K => "6-bit K-quant · near F16",
+        Target::Iq4Nl => "4-bit non-linear · flexible rows",
+        Target::Iq4Xs => "4-bit non-linear · compact",
         Target::Q3KM => "3-bit mixed · tight fit",
         Target::Q4KM => "4-bit mixed · balanced",
         Target::Q5KM => "5-bit mixed · high quality",

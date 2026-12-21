@@ -3,8 +3,9 @@
 //! It supports lossless reblocking of Prism `PQ2_0` and `PTQ1_0` into
 //! upstream `Q2_0`, float conversion (`F32`, `F16`, `BF16`), legacy
 //! quantization (`Q4_0`, `Q4_1`, `Q5_0`, `Q5_1`, `Q8_0`), K-quantization
-//! (`Q2_K` through `Q6_K`), ternary (`TQ1_0`, `TQ2_0`), block-float
-//! (`MXFP4`, `NVFP4`) and 1-bit (`Q1_0`) targets.
+//! (`Q2_K` through `Q6_K`), 4-bit non-linear IQ quantization (`IQ4_NL`,
+//! `IQ4_XS`), ternary (`TQ1_0`, `TQ2_0`), block-float (`MXFP4`, `NVFP4`)
+//! and 1-bit (`Q1_0`) targets.
 //!
 //! Both Prism layouts keep one fp16 scale per 128 ternary weights. `PQ2_0`
 //! uses 34-byte blocks with 2-bit slots; `PTQ1_0` packs the trits densely in
@@ -100,7 +101,7 @@ pub use safetensors_native::{
     NativeError as SafetensorsNativeError, NativeReport as SafetensorsNativeReport,
 };
 pub use transcode::{
-    conversion_workers, retarget_tensors, source_supported, transcode, transcode_with_imatrix,
-    transcode_with_overrides, Operation, Target,
+    conversion_workers, imatrix_weighted_tensors, retarget_tensors, source_supported, transcode,
+    transcode_with_imatrix, transcode_with_overrides, Operation, Target,
 };
 pub use types::{type_info, type_name, TypeInfo, TY_PQ2_0, TY_PTQ1_0, TY_Q2_0};

@@ -457,6 +457,8 @@ fn every_native_target_produces_a_valid_gguf() {
         Target::Q4K,
         Target::Q5K,
         Target::Q6K,
+        Target::Iq4Nl,
+        Target::Iq4Xs,
         Target::Tq1_0,
         Target::Tq2_0,
         Target::Mxfp4,
@@ -505,6 +507,8 @@ fn every_native_target_survives_full_verification() {
         Target::Q4K,
         Target::Q5K,
         Target::Q6K,
+        Target::Iq4Nl,
+        Target::Iq4Xs,
         Target::Tq1_0,
         Target::Tq2_0,
         Target::Mxfp4,
@@ -524,6 +528,70 @@ fn every_native_target_survives_full_verification() {
         )
         .unwrap_or_else(|e| panic!("{target:?} failed full verification: {e}"));
     }
+}
+
+#[test]
+fn iq4_targets_write_non_linear_blocks_and_fall_back_by_row() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("in-f32.gguf");
+    let values = float_values(512);
+    build_gguf(&input, "w", &[256, 2], 0, &f32_bytes(&values), 32, 0);
+
+    for (target, ty, ftype, size) in [(Target::Iq4Nl, 20, 25, 288), (Target::Iq4Xs, 23, 30, 272)] {
+        let output = dir.path().join(format!("iq-{}.gguf", target.short()));
+        transcode(
+            &input,
+            &output,
+            target,
+            ConvertOptions {
+                verify: VerifyMode::Full,
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap_or_else(|e| panic!("{target:?} failed: {e}"));
+        let g = Gguf::open(&output).unwrap();
+        assert_eq!(g.tensors[0].ty, ty);
+        assert_eq!(g.file_type, Some(ftype));
+        assert_eq!(g.tensors[0].size, Some(size));
+    }
+
+    // A 128-value row cannot hold an IQ4_XS superblock: it falls back to
+    // the 32-value IQ4_NL, and a 100-value row without a 32-value block
+    // falls all the way back to F16.
+    let short = dir.path().join("short.gguf");
+    let short_values = float_values(256);
+    build_gguf(&short, "w", &[128, 2], 0, &f32_bytes(&short_values), 32, 0);
+    let output = dir.path().join("short-iq4-xs.gguf");
+    transcode(
+        &short,
+        &output,
+        Target::Iq4Xs,
+        ConvertOptions {
+            verify: VerifyMode::Full,
+            ..Default::default()
+        },
+        None,
+    )
+    .unwrap();
+    assert_eq!(Gguf::open(&output).unwrap().tensors[0].ty, 20);
+
+    let odd = dir.path().join("odd.gguf");
+    let odd_values = float_values(200);
+    build_gguf(&odd, "w", &[100, 2], 0, &f32_bytes(&odd_values), 32, 0);
+    let output = dir.path().join("odd-iq4-xs.gguf");
+    transcode(
+        &odd,
+        &output,
+        Target::Iq4Xs,
+        ConvertOptions {
+            verify: VerifyMode::Full,
+            ..Default::default()
+        },
+        None,
+    )
+    .unwrap();
+    assert_eq!(Gguf::open(&output).unwrap().tensors[0].ty, 1);
 }
 
 #[test]

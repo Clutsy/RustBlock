@@ -4,6 +4,45 @@ All notable changes to RustBlock are recorded here. Tags use `vX.Y.Z`, and the
 release workflow uses the matching `## [X.Y.Z]` section as the GitHub release
 body.
 
+## [Unreleased]
+
+### Added
+
+- **IQ4_NL and IQ4_XS targets.** The 4-bit non-linear formats are real native
+  targets in the CLI (`--to iq4_nl|iq4_xs`, `--tensor-type ...=iq4_nl`), the
+  GUI format grid and the Inspector block editor. IQ4_XS falls back to IQ4_NL
+  when a row is not a multiple of 256. The lower-bit IQ1/IQ2/IQ3 grid formats
+  remain read-only sources.
+- **Weighted quantization.** `--imatrix` now passes per-channel importance
+  weights to the encoders that use them (Q4_0, Q4_1, Q5_0, Q5_1, Q2_K–Q6_K,
+  IQ4_NL, IQ4_XS), in addition to the top-percentile type promotion.
+  `--dump-imatrix-applied FILE`, the printed tensor count and the JSON field
+  `imatrix_weighted_tensors` report which tensors received weights.
+- **Explicit SNR gate.** `rustblock quality --min-snr DB` evaluates the
+  importance-weighted SNR (or the mean SNR) against an explicit threshold,
+  prints PASS/FAIL, adds `score_snr_db`/`min_snr_db`/`snr_ok` to `--json` and
+  exits non-zero below the threshold.
+- **Static rope-pair validation.** `meta --validate` rejects a
+  `rope.dimension_count` that is not a whole, even number or that exceeds the
+  attention head dimension.
+
+### Changed
+
+- `pmetal-gguf` updated from 0.5 to 0.9; the workspace now requires Rust 1.95+.
+  Q5_K uses the library encoder (the 0.5-specific workaround is removed) and
+  decoder shapes follow the library's row-major convention.
+- The target count is 24 in the CLI, GUI, README and showcase page.
+
+### Checks
+
+- `cargo fmt --all -- --check`
+- `cargo clippy --workspace --all-targets -- -D warnings`
+- `cargo test --workspace`: core 50, advanced 14, end-to-end 8, transcode 17,
+  GUI 33; the parity test is ignored because it needs `llama-quantize`.
+- IQ4_NL/IQ4_XS are covered by synthetic full-verification tests. They were
+  not run through `quantize_parity` against llama.cpp and not loaded in a live
+  runtime. The GUI grid was not inspected in a running window.
+
 ## [0.3.0] - 2026-12-09
 
 ### Added

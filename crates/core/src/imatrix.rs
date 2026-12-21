@@ -64,6 +64,8 @@ impl ImportanceMatrix {
             let raw = content
                 .read_tensor_data(&mut file, name)
                 .map_err(|error| ImatrixError::Invalid(error.to_string()))?;
+            // GgufContent already stores dimensions row-major (outermost
+            // first), which is the shape convention the decoder expects.
             let shape: Vec<i32> = info
                 .dimensions
                 .iter()
@@ -180,6 +182,7 @@ pub fn high_precision_type(target: Target) -> Option<Target> {
         Target::Q2K => Some(Target::Q4K),
         Target::Q3K | Target::Q3KM => Some(Target::Q5K),
         Target::Q4K | Target::Q4KM | Target::Q5K | Target::Q5KM => Some(Target::Q6K),
+        Target::Iq4Nl | Target::Iq4Xs => Some(Target::Q6K),
         _ => None,
     }
 }
