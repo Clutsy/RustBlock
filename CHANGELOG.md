@@ -26,6 +26,12 @@ body.
   `rope.dimension_count` that is not a whole, even number or that exceeds the
   attention head dimension. The GUI Inspector shows the same static checks
   under METADATA CHECKS (PASS line or issue list).
+- **Roadmap section 13.** Online research dated 22 December 2026 lists the
+  missing features in priority order (bit-budget targeting with KL scoring,
+  Q3_K_L and IQ3 mixes, FP8 E4M3 and PTQ1_0 source handling, Q2_0 block and
+  Hadamard metadata checks, new GGUF metadata keys, scanner hardening, template
+  and tokenizer engines, fit controls, Xet/safetensors updates, runtime
+  hand-off and ecosystem tools).
 - **Static GGUF security scan.** `rustblock_core::scan_security` inspects a
   model without executing it: chat templates for sandbox escapes and hidden
   shell commands (PowerShell, cmd, curl, base64 blobs, hidden directives),
@@ -50,7 +56,13 @@ body.
   header buttons and modal footers use one height and padding, and lists use a
   thin embedded scrollbar with hover and drag states. The Inspector adds
   Report/Block tabs, a SECURITY CHECK section, block-list column headers and
-  equal-width recent-model chips.
+  equal-width recent-model chips. The top-bar icons were redrawn as one line
+  set (Convert swap arrows, Discover magnifier, Downloads arrow-tray, Inspector
+  shield-check, Log list rows, Settings gear, Help circle) with thin window
+  control strokes; on Convert, Add files and Discover models use a blue outline
+  and Start conversion and Browse files a green fill, both covered by the WCAG
+  AA contrast test. Removed the duplicate bottom drop bar and the empty-queue
+  Select all row.
 
 ### Checks
 
@@ -66,7 +78,12 @@ body.
   run against a known malicious Hub model, an antivirus or a runtime exploit.
   The GUI Inspector Report/Block tabs and SECURITY CHECK view were inspected in
   a running window on 22 December with a synthetic malicious GGUF; scrollbar
-  hover/drag and tooltips were not checked by hand.
+  hover/drag and tooltips were not checked by hand. The redrawn top-bar icons,
+  blue/green Convert buttons, hidden empty-queue Select all row and removed
+  drop bar were inspected in a running window with three synthetic queued
+  files, and the README/site screenshots were refreshed. Unused
+  `site/assets/Loading screen.gif` and the unused `TY_Q1_0` constant were
+  removed.
 
 ## [0.3.0] - 2026-12-09
 
