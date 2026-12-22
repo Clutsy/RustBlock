@@ -481,65 +481,82 @@ impl canvas::Program<Message> for NavGlyph {
         let mut frame = Frame::new(renderer, bounds.size());
         let center = frame.center();
         let color = self.color;
-        let stroke = Stroke::default().with_color(color).with_width(1.2);
+        let stroke = Stroke::default().with_color(color).with_width(1.4);
         let point = |x: f32, y: f32| Point::new(center.x + x, center.y + y);
         match self.icon {
             NavIcon::Convert => {
-                frame.fill_rectangle(point(-5.0, -4.5), Size::new(10.0, 2.0), color);
-                frame.fill_rectangle(point(-5.0, -1.5), Size::new(7.0, 2.0), color);
-                frame.fill_rectangle(point(-5.0, 1.5), Size::new(4.0, 2.0), color);
+                frame.stroke(&Path::line(point(-5.0, -2.6), point(5.0, -2.6)), stroke);
+                frame.stroke(&Path::line(point(2.8, -4.4), point(5.0, -2.6)), stroke);
+                frame.stroke(&Path::line(point(2.8, -0.8), point(5.0, -2.6)), stroke);
+                frame.stroke(&Path::line(point(5.0, 2.6), point(-5.0, 2.6)), stroke);
+                frame.stroke(&Path::line(point(-2.8, 0.8), point(-5.0, 2.6)), stroke);
+                frame.stroke(&Path::line(point(-2.8, 4.4), point(-5.0, 2.6)), stroke);
             }
             NavIcon::Discover => {
-                frame.stroke(&Path::circle(point(-1.0, -1.0), 4.0), stroke);
+                frame.stroke(&Path::circle(point(-1.2, -1.2), 3.8), stroke);
                 frame.stroke(
-                    &Path::line(point(2.0, 2.0), point(5.5, 5.5)),
-                    stroke.with_width(1.6),
+                    &Path::line(point(1.7, 1.7), point(5.4, 5.4)),
+                    stroke.with_width(1.9),
                 );
             }
             NavIcon::Downloads => {
-                frame.stroke(&Path::line(point(0.0, -5.0), point(0.0, 2.0)), stroke);
-                frame.stroke(&Path::line(point(-3.5, -1.5), point(0.0, 2.0)), stroke);
-                frame.stroke(&Path::line(point(3.5, -1.5), point(0.0, 2.0)), stroke);
+                frame.stroke(&Path::line(point(0.0, -5.2), point(0.0, 1.8)), stroke);
+                frame.stroke(&Path::line(point(-3.2, -1.4), point(0.0, 1.8)), stroke);
+                frame.stroke(&Path::line(point(3.2, -1.4), point(0.0, 1.8)), stroke);
                 frame.stroke(
-                    &Path::line(point(-5.0, 5.0), point(5.0, 5.0)),
-                    stroke.with_width(1.6),
+                    &Path::line(point(-4.8, 5.0), point(4.8, 5.0)),
+                    stroke.with_width(1.9),
                 );
             }
             NavIcon::Inspector => {
-                for (x, y) in [(-5.0, -5.0), (1.0, -5.0), (-5.0, 1.0), (1.0, 1.0)] {
-                    frame.stroke_rectangle(point(x, y), Size::new(4.0, 4.0), stroke);
-                }
+                let shield = Path::new(|builder| {
+                    builder.move_to(point(0.0, -6.0));
+                    builder.line_to(point(4.8, -4.0));
+                    builder.line_to(point(4.8, 0.2));
+                    builder.line_to(point(3.2, 3.4));
+                    builder.line_to(point(0.0, 5.8));
+                    builder.line_to(point(-3.2, 3.4));
+                    builder.line_to(point(-4.8, 0.2));
+                    builder.line_to(point(-4.8, -4.0));
+                    builder.close();
+                });
+                frame.stroke(&shield, stroke);
+                let check = Path::new(|builder| {
+                    builder.move_to(point(-2.2, 0.0));
+                    builder.line_to(point(-0.5, 1.7));
+                    builder.line_to(point(2.4, -1.6));
+                });
+                frame.stroke(&check, stroke.with_width(1.7));
             }
             NavIcon::Settings => {
-                frame.stroke(&Path::circle(center, 3.8), stroke);
-                frame.stroke(&Path::circle(center, 1.5), stroke);
+                frame.stroke(&Path::circle(center, 3.2), stroke);
+                frame.fill(&Path::circle(center, 1.15), color);
                 for step in 0..8 {
                     let angle = step as f32 * std::f32::consts::PI / 4.0;
-                    let inner = 4.6;
-                    let outer = 6.2;
+                    let inner = 3.8;
+                    let outer = 5.8;
                     frame.stroke(
                         &Path::line(
                             point(angle.cos() * inner, angle.sin() * inner),
                             point(angle.cos() * outer, angle.sin() * outer),
                         ),
-                        stroke.with_width(1.6),
+                        stroke.with_width(1.8),
                     );
                 }
             }
             NavIcon::Log => {
-                for (line, width) in [10.0_f32, 7.0, 10.0, 5.0].iter().enumerate() {
-                    frame.fill_rectangle(
-                        point(-5.0, -4.5 + line as f32 * 3.0),
-                        Size::new(*width, 1.6),
-                        color,
-                    );
+                let ends = [5.0_f32, 3.0, 5.0, 2.0];
+                let rows = [-4.3_f32, -1.4, 1.5, 4.4];
+                for (row, end_x) in rows.into_iter().zip(ends) {
+                    frame.fill(&Path::circle(point(-4.4, row), 0.9), color);
+                    frame.stroke(&Path::line(point(-2.4, row), point(end_x, row)), stroke);
                 }
             }
             NavIcon::Help => {
-                frame.stroke(&Path::circle(center, 6.0), stroke);
+                frame.stroke(&Path::circle(center, 5.8), stroke);
                 let arc = Path::new(|builder| {
                     let center_y = -1.5;
-                    let radius = 2.2;
+                    let radius = 2.1;
                     let start = 200.0_f32.to_radians();
                     builder.move_to(point(start.cos() * radius, center_y + start.sin() * radius));
                     for step in 1..=12 {
@@ -547,10 +564,10 @@ impl canvas::Program<Message> for NavGlyph {
                         builder
                             .line_to(point(angle.cos() * radius, center_y + angle.sin() * radius));
                     }
-                    builder.line_to(point(0.0, 1.4));
+                    builder.line_to(point(0.0, 1.5));
                 });
                 frame.stroke(&arc, stroke);
-                frame.fill(&Path::circle(point(0.0, 4.0), 0.9), color);
+                frame.fill(&Path::circle(point(0.0, 4.1), 0.9), color);
             }
         }
         vec![frame.into_geometry()]
@@ -627,35 +644,32 @@ impl canvas::Program<Message> for WindowGlyph {
             }
             WindowIcon::Restore => {
                 frame.stroke_rectangle(
-                    Point::new(center.x - 6.5, center.y - 3.0),
-                    Size::new(9.0, 7.0),
+                    Point::new(center.x - 6.0, center.y - 3.0),
+                    Size::new(9.0, 7.5),
                     stroke,
                 );
-                frame.fill_rectangle(
-                    Point::new(center.x - 4.0, center.y - 5.0),
-                    Size::new(9.0, 1.0),
-                    color,
-                );
-                frame.fill_rectangle(
-                    Point::new(center.x + 4.0, center.y - 5.0),
-                    Size::new(1.0, 7.0),
-                    color,
+                frame.stroke_rectangle(
+                    Point::new(center.x - 3.0, center.y - 5.5),
+                    Size::new(9.0, 7.5),
+                    stroke,
                 );
             }
             WindowIcon::Close => {
-                for step in 0..10 {
-                    let offset = step as f32;
-                    frame.fill_rectangle(
-                        Point::new(center.x - 5.0 + offset, center.y - 5.0 + offset),
-                        Size::new(1.0, 1.0),
-                        color,
-                    );
-                    frame.fill_rectangle(
-                        Point::new(center.x + 4.0 - offset, center.y - 5.0 + offset),
-                        Size::new(1.0, 1.0),
-                        color,
-                    );
-                }
+                let cross = stroke.with_width(1.3);
+                frame.stroke(
+                    &Path::line(
+                        Point::new(center.x - 4.6, center.y - 4.6),
+                        Point::new(center.x + 4.6, center.y + 4.6),
+                    ),
+                    cross,
+                );
+                frame.stroke(
+                    &Path::line(
+                        Point::new(center.x + 4.6, center.y - 4.6),
+                        Point::new(center.x - 4.6, center.y + 4.6),
+                    ),
+                    cross,
+                );
             }
         }
         vec![frame.into_geometry()]
@@ -708,7 +722,6 @@ fn convert_page(app: &RustBlock) -> El<'_> {
         benchmark_note(app),
         batch_card(app),
         queue_view(app),
-        drop_hint(app),
     ]
     .spacing(12)
     .padding(Padding::from([18.0, 20.0]))
@@ -778,15 +791,18 @@ fn convert_header(app: &RustBlock) -> El<'static> {
     };
     let can_start = !running_batch && count > 0;
 
-    row![
-        column![
-            text("Queue").size(26.0).color(TEXT),
-            text(format!(
-                "{} files · {ready} ready · {running} running · {done} done · {failed} failed",
-                app.jobs.len()
-            ))
-            .size(10.5)
-            .color(MUTED),
+    let mut summary = column![
+        text("Queue").size(26.0).color(TEXT),
+        text(format!(
+            "{} files · {ready} ready · {running} running · {done} done · {failed} failed",
+            app.jobs.len()
+        ))
+        .size(10.5)
+        .color(MUTED),
+    ]
+    .spacing(3);
+    if !app.jobs.is_empty() {
+        summary = summary.push(
             row![
                 checkbox(all_selected)
                     .label("Select all")
@@ -798,8 +814,11 @@ fn convert_header(app: &RustBlock) -> El<'static> {
             ]
             .spacing(6)
             .align_y(Alignment::Center),
-        ]
-        .spacing(3),
+        );
+    }
+
+    row![
+        summary,
         spacer(),
         button(text("Clear all").size(10.5).color(MUTED))
             .on_press(Message::ClearQueue)
@@ -811,16 +830,16 @@ fn convert_header(app: &RustBlock) -> El<'static> {
             .padding(Padding::from([7.0, 14.0]))
             .height(Length::Fixed(34.0))
             .style(theme::secondary),
-        button(text("Add files").size(11.0).color(INK))
+        button(text("Add files").size(11.0))
             .on_press(Message::Browse)
             .padding(Padding::from([7.0, 14.0]))
             .height(Length::Fixed(34.0))
-            .style(theme::primary),
-        button(text(label).size(11.5).color(INK))
+            .style(theme::action_outline),
+        button(text(label).size(11.5))
             .on_press_maybe(can_start.then_some(Message::StartConvert))
             .padding(Padding::from([7.0, 18.0]))
             .height(Length::Fixed(34.0))
-            .style(theme::primary),
+            .style(theme::go),
     ]
     .spacing(8)
     .align_y(Alignment::Center)
@@ -971,16 +990,16 @@ fn empty_queue() -> El<'static> {
                 .font(MONO)
                 .color(STEEL_LIGHT),
             row![
-                button(text("Browse files").size(12.0).color(INK))
+                button(text("Browse files").size(12.0))
                     .on_press(Message::Browse)
                     .padding(Padding::from([8.0, 18.0]))
                     .height(Length::Fixed(36.0))
-                    .style(theme::primary),
-                button(text("Discover models").size(12.0).color(ACCENT))
+                    .style(theme::go),
+                button(text("Discover models").size(12.0))
                     .on_press(Message::TabSelected(Tab::Discover))
                     .padding(Padding::from([8.0, 18.0]))
                     .height(Length::Fixed(36.0))
-                    .style(theme::accent_outline),
+                    .style(theme::action_outline),
             ]
             .spacing(10),
         ]
@@ -992,27 +1011,6 @@ fn empty_queue() -> El<'static> {
     .padding(Padding::from([32.0, 26.0]))
     .center(Length::Fill)
     .style(|_| theme::outlined(theme::translucent(PANEL, 0.66), BORDER, 8.0))
-    .into()
-}
-
-fn drop_hint(app: &RustBlock) -> El<'static> {
-    let total: u64 = app.jobs.iter().map(|job| job.analysis.file_len).sum();
-    row![
-        text("Drop more GGUF files anywhere in this window.")
-            .size(10.0)
-            .color(MUTED),
-        spacer(),
-        text(format!("queue {}", human_bytes(total)))
-            .size(10.0)
-            .font(MONO)
-            .color(STEEL),
-        button(text("Browse").size(10.0))
-            .on_press(Message::Browse)
-            .padding(Padding::from([4.0, 10.0]))
-            .style(theme::secondary),
-    ]
-    .spacing(8)
-    .align_y(Alignment::Center)
     .into()
 }
 

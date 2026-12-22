@@ -29,6 +29,10 @@ pub const ERROR: Color = Color::from_rgb(222.0 / 255.0, 105.0 / 255.0, 92.0 / 25
 pub const INFO: Color = Color::from_rgb(132.0 / 255.0, 153.0 / 255.0, 158.0 / 255.0);
 pub const OK: Color = Color::from_rgb(126.0 / 255.0, 174.0 / 255.0, 138.0 / 255.0);
 pub const INK: Color = Color::from_rgb(14.0 / 255.0, 16.0 / 255.0, 18.0 / 255.0);
+/// Blue action colour used by secondary actions on the Convert page.
+pub const ACTION: Color = Color::from_rgb(122.0 / 255.0, 174.0 / 255.0, 222.0 / 255.0);
+/// Green fill used by the main Convert actions.
+pub const GO: Color = Color::from_rgb(126.0 / 255.0, 174.0 / 255.0, 138.0 / 255.0);
 
 /// The very dark field used by inputs and the log scroller.
 pub const WELL: Color = Color::from_rgb(10.0 / 255.0, 12.0 / 255.0, 13.0 / 255.0);
@@ -136,6 +140,38 @@ pub fn primary(_: &Theme, status: button::Status) -> button::Style {
         }
         button::Status::Disabled => button_style(PANEL_3, PANEL_3, PANEL_3, MUTED, BORDER),
         _ => button_style(ACCENT, ACCENT, ACCENT, INK, ACCENT),
+    }
+}
+
+/// Green primary action: the start button and the Convert browse action.
+pub fn go(_: &Theme, status: button::Status) -> button::Style {
+    match status {
+        button::Status::Hovered => button_style(
+            Color::from_rgb(150.0 / 255.0, 198.0 / 255.0, 162.0 / 255.0),
+            Color::from_rgb(150.0 / 255.0, 198.0 / 255.0, 162.0 / 255.0),
+            Color::from_rgb(150.0 / 255.0, 198.0 / 255.0, 162.0 / 255.0),
+            INK,
+            Color::from_rgb(150.0 / 255.0, 198.0 / 255.0, 162.0 / 255.0),
+        ),
+        button::Status::Pressed => button_style(
+            Color::from_rgb(100.0 / 255.0, 146.0 / 255.0, 112.0 / 255.0),
+            Color::from_rgb(100.0 / 255.0, 146.0 / 255.0, 112.0 / 255.0),
+            Color::from_rgb(100.0 / 255.0, 146.0 / 255.0, 112.0 / 255.0),
+            INK,
+            Color::from_rgb(100.0 / 255.0, 146.0 / 255.0, 112.0 / 255.0),
+        ),
+        button::Status::Disabled => button_style(PANEL_3, PANEL_3, PANEL_3, MUTED, BORDER),
+        _ => button_style(GO, GO, GO, INK, GO),
+    }
+}
+
+/// Blue outlined action: quieter than go, stronger than secondary.
+pub fn action_outline(_: &Theme, status: button::Status) -> button::Style {
+    match status {
+        button::Status::Hovered => button_style(PANEL_3, PANEL_3, PANEL_3, ACTION, ACTION),
+        button::Status::Pressed => button_style(ACTION, ACTION, ACTION, INK, ACTION),
+        button::Status::Disabled => button_style(PANEL, PANEL, PANEL, MUTED, BORDER),
+        _ => button_style(PANEL_2, PANEL_2, PANEL_2, ACTION, ACTION),
     }
 }
 
@@ -589,6 +625,9 @@ mod tests {
             (OK, PANEL),
             (INFO, PANEL),
             (INK, ACCENT),
+            (INK, GO),
+            (ACTION, PANEL_2),
+            (ACTION, PANEL_3),
             (STEEL_LIGHT, PANEL),
         ] {
             let ratio = contrast(foreground, background);

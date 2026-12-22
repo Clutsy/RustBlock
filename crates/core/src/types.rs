@@ -4,7 +4,6 @@
 //! `block` is the number of elements per block; `bytes` is the on-disk size of
 //! one block. Types marked `None` are unknown to this tool.
 
-pub const TY_Q1_0: u32 = 41;
 pub const TY_Q2_0: u32 = 42;
 pub const TY_PQ2_0: u32 = 142;
 pub const TY_PTQ1_0: u32 = 143;
