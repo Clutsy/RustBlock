@@ -331,6 +331,7 @@ pub enum Message {
     ToggleLog,
     ToggleHelp,
     ToggleSettings,
+    Escape,
     SetSource(Source),
     SetAutoAdd(bool),
     SetVerifyDownloads(bool),
@@ -557,6 +558,7 @@ fn listen(
         }
         iced::Event::Keyboard(Keyboard::KeyPressed { key, modifiers, .. }) => match key {
             Key::Named(Named::F1) => Some(Message::ToggleHelp),
+            Key::Named(Named::Escape) => Some(Message::Escape),
             Key::Character(character) if modifiers.control() => match character.as_str() {
                 "o" | "O" => Some(Message::Browse),
                 "s" | "S" => Some(Message::StartConvert),
@@ -996,6 +998,25 @@ impl RustBlock {
             Message::ToggleLog => self.show_log = !self.show_log,
             Message::ToggleHelp => self.show_help = !self.show_help,
             Message::ToggleSettings => self.show_settings = !self.show_settings,
+            Message::Escape => {
+                // Close only the topmost layer, in the same order the view
+                // stacks the modals above the log.
+                if self.show_help {
+                    self.show_help = false;
+                } else if self.confirm_close {
+                    self.confirm_close = false;
+                } else if self.lora.is_some() {
+                    return self.update(Message::LoraClose);
+                } else if self.deploy.is_some() {
+                    return self.update(Message::DeployClose);
+                } else if self.show_settings {
+                    self.show_settings = false;
+                } else if self.confirm_requantize.is_some() {
+                    self.confirm_requantize = None;
+                } else if self.show_log {
+                    self.show_log = false;
+                }
+            }
             Message::CheckUpdates => self.start_update_check(true),
             Message::InstallUpdate => self.install_update(),
             Message::SetSource(source) => {
@@ -3521,5 +3542,41 @@ mod tests {
 
         let _ = app.update(Message::SetTarget(Target::F16));
         assert_eq!(app.jobs[0].target, Target::Reblock);
+    }
+
+    #[test]
+    fn escape_closes_only_the_topmost_layer() {
+        let mut app = RustBlock::empty();
+        app.show_log = true;
+        app.show_settings = true;
+        app.show_help = true;
+
+        let _ = app.update(Message::Escape);
+        assert!(!app.show_help);
+        assert!(app.show_settings);
+        assert!(app.show_log);
+
+        let _ = app.update(Message::Escape);
+        assert!(!app.show_settings);
+        assert!(app.show_log);
+
+        let _ = app.update(Message::Escape);
+        assert!(!app.show_log);
+
+        // Nothing open: Escape is a no-op.
+        let _ = app.update(Message::Escape);
+        assert!(!app.show_log);
+    }
+
+    #[test]
+    fn escape_cancels_confirmation_and_requantize_dialogs() {
+        let mut app = RustBlock::empty();
+        app.confirm_requantize = Some(WorkKind::Convert);
+        app.confirm_close = true;
+        let _ = app.update(Message::Escape);
+        assert!(!app.confirm_close);
+        assert!(app.confirm_requantize.is_some());
+        let _ = app.update(Message::Escape);
+        assert!(app.confirm_requantize.is_none());
     }
 }

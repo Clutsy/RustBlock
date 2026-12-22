@@ -462,11 +462,28 @@ pub struct InspectorData {
     pub histogram: Vec<(String, usize, u64)>,
     pub weights_bytes: u64,
     pub fit: Option<FitEstimate>,
+    /// Static metadata problems from `rustblock_core::validate_metadata` as
+    /// `(key, message)`. Empty when every check passes.
+    pub metadata_checks: Vec<(String, String)>,
+    /// Why the checks could not run, when validation failed to read the file.
+    pub metadata_check_error: Option<String>,
 }
 
 impl InspectorData {
     pub fn open(path: &Path) -> Option<Self> {
         let g = Gguf::open(path).ok()?;
+        let (metadata_checks, metadata_check_error) = match rustblock_core::validate_metadata(path)
+        {
+            Ok(report) => (
+                report
+                    .issues
+                    .into_iter()
+                    .map(|issue| (issue.key, issue.message))
+                    .collect(),
+                None,
+            ),
+            Err(error) => (Vec::new(), Some(error.to_string())),
+        };
         let fit = estimate_fit(
             path,
             FitRequest {
@@ -529,6 +546,8 @@ impl InspectorData {
             histogram,
             weights_bytes,
             fit,
+            metadata_checks,
+            metadata_check_error,
         })
     }
 }

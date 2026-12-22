@@ -1374,11 +1374,10 @@ fn format_section(app: &RustBlock) -> El<'static> {
     ]
     .spacing(4);
 
-    section = section.push(target_grid(
-        &standard,
-        app.settings.target,
-        Message::SetTarget,
-    ));
+    for (label, group) in grouped_targets(&standard) {
+        section = section.push(target_family_label(label));
+        section = section.push(target_grid(&group, app.settings.target, Message::SetTarget));
+    }
     section = section.push(
         text(
             "Every checked file uses this format. A file that cannot use it keeps its own default.",
@@ -1479,6 +1478,68 @@ fn target_grid(
     grid.into()
 }
 
+/// Target families shown as labelled groups in the format pickers. Every
+/// target belongs to exactly one family. The Convert rail shows the ternary
+/// family in its own warning section instead of the normal list.
+const TARGET_FAMILIES: [(&str, &[Target]); 7] = [
+    ("Lossless reblock", &[Target::Reblock]),
+    ("Float", &[Target::F32, Target::F16, Target::Bf16]),
+    (
+        "Legacy block",
+        &[
+            Target::Q8_0,
+            Target::Q5_0,
+            Target::Q5_1,
+            Target::Q4_0,
+            Target::Q4_1,
+        ],
+    ),
+    (
+        "K-quant",
+        &[
+            Target::Q2K,
+            Target::Q3K,
+            Target::Q4K,
+            Target::Q5K,
+            Target::Q6K,
+        ],
+    ),
+    ("Mixed K-quant", &[Target::Q3KM, Target::Q4KM, Target::Q5KM]),
+    (
+        "IQ / FP4 / 1-bit",
+        &[
+            Target::Iq4Nl,
+            Target::Iq4Xs,
+            Target::Mxfp4,
+            Target::Nvfp4,
+            Target::Q1_0,
+        ],
+    ),
+    ("Ternary", &[Target::Tq1_0, Target::Tq2_0]),
+];
+
+/// Split the requested targets into the families that are present, keeping
+/// the display order above and the order inside each family.
+fn grouped_targets(targets: &[Target]) -> Vec<(&'static str, Vec<Target>)> {
+    TARGET_FAMILIES
+        .iter()
+        .filter_map(|(label, family)| {
+            let present: Vec<Target> = family
+                .iter()
+                .copied()
+                .filter(|target| targets.contains(target))
+                .collect();
+            (!present.is_empty()).then_some((*label, present))
+        })
+        .collect()
+}
+
+fn target_family_label(label: &'static str) -> El<'static> {
+    container(text(label).size(8.5).font(MONO).color(STEEL))
+        .padding(Padding::from([3.0, 0.0]))
+        .into()
+}
+
 fn destination_section(app: &RustBlock) -> El<'static> {
     let running = app.is_running();
     let custom = matches!(app.settings.output_mode, OutputMode::Custom(_));
@@ -1538,22 +1599,37 @@ fn verification_section(app: &RustBlock) -> El<'static> {
         ),
     ] {
         let selected = app.settings.verify == mode;
-        line = line.push(
+        let control: El<'static> =
             button(
                 text(label)
                     .size(10.0)
                     .color(if selected { INK } else { STEEL_LIGHT }),
             )
             .on_press_maybe((!running).then_some(Message::SetVerify(mode)))
-            .width(Length::FillPortion(1))
+            .width(Length::Fill)
             .padding(Padding::from([6.0, 4.0]))
-            .style(theme::segment(selected)),
-        );
-        let _ = hint;
+            .style(theme::segment(selected))
+            .into();
+        line =
+            line.push(container(hint_tooltip(control, hint, 210.0)).width(Length::FillPortion(1)));
     }
     column![section_label("VERIFICATION"), line]
         .spacing(5)
         .into()
+}
+
+/// Delayed hover hint for compact controls that have no room for a caption.
+fn hint_tooltip<'a>(content: impl Into<El<'a>>, hint: &'a str, width: f32) -> El<'a> {
+    iced::widget::tooltip(
+        content,
+        container(text(hint).size(9.0).color(TEXT).width(Length::Fixed(width)))
+            .padding(8)
+            .style(|_| theme::outlined(PANEL_2, BORDER, 6.0)),
+        iced::widget::tooltip::Position::Top,
+    )
+    .delay(Duration::from_millis(400))
+    .gap(6)
+    .into()
 }
 
 // ----- Discover -----------------------------------------------------------
@@ -2618,7 +2694,10 @@ fn block_editor<'a>(app: &'a RustBlock, block: &'a InspectorBlock, index: usize)
         .copied()
         .filter(|target| *target != Target::Reblock)
         .collect();
-    body = body.push(target_grid(&targets, target, Message::InspectorEditTarget));
+    for (label, group) in grouped_targets(&targets) {
+        body = body.push(target_family_label(label));
+        body = body.push(target_grid(&group, target, Message::InspectorEditTarget));
+    }
     body = body.push(text(target_caption(target)).size(9.0).color(MUTED));
     body = body.push(
         text(format!("{} → {}", block.type_name, target.short()))
@@ -2820,6 +2899,47 @@ fn file_summary<'a>(data: &'a InspectorData) -> El<'a> {
         None => body = body.push(text("Fit estimate unavailable.").size(9.5).color(MUTED)),
     }
 
+    body = body.push(divider());
+    body = body.push(section_label("METADATA CHECKS"));
+    if let Some(error) = &data.metadata_check_error {
+        body = body.push(
+            text(format!("Checks could not run: {error}"))
+                .size(9.5)
+                .color(ERROR),
+        );
+    } else if data.metadata_checks.is_empty() {
+        body = body.push(
+            row![
+                chip_text("PASS".to_string(), OK),
+                text("rope dimensions, head counts and chat template")
+                    .size(9.5)
+                    .color(MUTED),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        );
+    } else {
+        body = body.push(
+            text(format!("{} problem(s) found", data.metadata_checks.len()))
+                .size(9.5)
+                .color(WARN),
+        );
+        for (key, message) in &data.metadata_checks {
+            body = body.push(
+                column![
+                    text(key.as_str()).size(9.0).font(MONO).color(STEEL_LIGHT),
+                    text(message.as_str()).size(9.5).color(WARN),
+                ]
+                .spacing(1),
+            );
+        }
+    }
+    body = body.push(
+        text("Static checks only: rope pairing and template behaviour still need a runtime.")
+            .size(8.5)
+            .color(MUTED),
+    );
+
     let max_bytes = data
         .histogram
         .iter()
@@ -2957,19 +3077,21 @@ fn log_panel(app: &RustBlock) -> El<'_> {
 fn help_modal<'a>(app: &'a RustBlock) -> El<'a> {
     let sections = [
         ("Conversion vs compression", "Reblock is a lossless conversion: the values do not change, only the block layout. F32/F16/BF16 are precision conversions. Q* and TQ* targets are lossy compression: they replace the weights with lower-precision ones."),
-        ("Per-file format", "Default format applies to new files. Each queue card has its own picker: changing the default later leaves manual choices alone, and a mixed batch says Start batch."),
+        ("Output format", "The right rail FORMAT applies to every checked file; unchecked files are not converted. Tick files on their cards or use Select all. The checked files share that format, and a mixed selection still says Start batch. A file that cannot use the chosen format keeps its own default."),
         ("LoRA adapters", "GGUF LoRA adapters are detected by metadata (general.type=adapter, adapter.type=lora). Apply LoRA also accepts a PEFT folder or .safetensors file: RustBlock converts it to a temporary GGUF adapter natively, then merges it into the base with llama-export-lora and writes a new GGUF. No Python is needed. Adapter and base stay read-only; set LLAMA_EXPORT_LORA if the merge tool is not on PATH."),
-        ("Ternary Bonsai → Q2_0, lossless", "1. Download or drop the Prism Ternary Bonsai .gguf into Convert. The badge under the file says PQ2_0 (type 142) or PTQ1_0 (type 143).\n2. Keep the target Reblock in the right rail (DEFAULT FORMAT) or choose Reblock on that file's card. Reblock is a lossless conversion, not compression.\n3. Pick the destination, keep Verification on Structure, then press Start conversion. The new file is named <model>-Q2_0.gguf.\nWhat happens: each 128-value Prism block is decoded and split into two standard 64-value Q2_0 blocks with the original fp16 scale. Nothing is dequantized to float and nothing is requantized, so every ternary value is bit-identical. The output loads in upstream llama.cpp b11555+ and LM Studio 2.56+.\nIf the badge already says Q2_0 there is nothing to reblock. Do not choose TQ1_0 or TQ2_0 for this job: those are lossy ternary re-quantizations, not a format reblock.\nCLI equivalent: rustblock convert model-PQ2_0.gguf model-Q2_0.gguf --to reblock --verify structure, then rustblock verify model-Q2_0.gguf."),
+        ("Ternary Bonsai → Q2_0, lossless", "1. Download or drop the Prism Ternary Bonsai .gguf into Convert. The card says PQ2_0 ternary or PTQ1_0 ternary and shows a Q2_0 badge.\n2. In the right rail FORMAT choose Q2_0 under Lossless reblock. That group appears automatically while a Prism file is in the queue. Reblock is a lossless conversion, not compression.\n3. Pick the destination, keep Verification on Structure, then press Start conversion. The new file is named <model>-Q2_0.gguf.\nWhat happens: each 128-value Prism block is decoded and split into two standard 64-value Q2_0 blocks with the original fp16 scale. Nothing is dequantized to float and nothing is requantized, so every ternary value is bit-identical. The output loads in upstream llama.cpp b11555+ and LM Studio 2.56+.\nIf the card already says Q2_0 ternary there is nothing to reblock. Do not choose TQ1_0 or TQ2_0 for this job: those are lossy ternary re-quantizations, not a format reblock.\nCLI equivalent: rustblock convert model-PQ2_0.gguf model-Q2_0.gguf --to reblock --verify structure, then rustblock verify model-Q2_0.gguf."),
         ("Q4_K_M", "The balanced choice for a float model that must fit a normal desktop. Q5_K_M keeps more quality; Q3_K_M saves more space."),
+        ("IQ4_NL / IQ4_XS", "Non-linear 4-bit targets with a fixed lookup table that keeps more precision near zero. IQ4_NL uses 32-value blocks; IQ4_XS adds smaller sub-block scales and writes smaller files. IQ4_XS falls back to IQ4_NL when a row is not a multiple of 256, and to F16 when it is not a multiple of 32. The lower-bit IQ1/IQ2/IQ3 formats can be read and inspected, but not written."),
         ("F16 / BF16", "Uncompressed formats. Large, but the safest source if you plan to quantize again later."),
-        ("Structure / Full verification", "Structure checks the header and offsets. Full decodes every tensor again and is slower."),
+        ("Off / Structure / Full verification", "Off writes the file without re-reading it. Structure checks the header, offsets and alignment. Full decodes every tensor again and is slower. Hover a mode for a reminder."),
         ("Fit badge", "An estimate at 4096 tokens: weights plus KV cache plus a fixed runtime overhead. A warning, not a guarantee."),
         ("Discover badge", "Computed before the download from the published weights plus 512 MiB. The KV cache needs the model header, so it is not included."),
         ("GPU not detected", "When VRAM is unknown the badge uses system RAM and marks VRAM as not detected. RustBlock never assumes a GPU."),
         ("Benchmark", "Run llama-bench on the newest finished model, or on the first queued file. The result appears above the queue; install llama.cpp tools or set LLAMA_BENCH."),
         ("Updates", "RustBlock checks GitHub Releases on launch. When a newer version exists, Settings shows Install update: it downloads the release installer and restarts the app."),
         ("GGUF inspector", "Facts, metadata and the tensor type histogram with byte sizes, straight from the file. Back and Forward walk the models you opened; RECENT MODELS keeps the last eight so you can switch between them without reopening the picker."),
-        ("Shortcuts", "Ctrl+O add files · Ctrl+S start · Ctrl+L log · F1 help"),
+        ("Metadata checks", "The Inspector runs the same static checks as rustblock meta --validate: rope frequency and scaling values, rope dimensions (whole, even and inside the attention head), context length, embedding and head counts, and the chat template syntax. Runtime rope pairing and template behaviour still need a runtime."),
+        ("Shortcuts", "Ctrl+O add files · Ctrl+S start · Ctrl+L log · F1 help · Esc close the open dialog or log"),
     ];
     let mut content = column![
         image(app.wordmark.clone())
@@ -3942,6 +4064,11 @@ mod tests {
             histogram: vec![("Q4_K".to_string(), 1, 2304)],
             weights_bytes: 10752,
             fit: None,
+            metadata_checks: vec![(
+                "llama.attention.head_count_kv".to_string(),
+                "KV head count 8 exceeds attention head count 4".to_string(),
+            )],
+            metadata_check_error: None,
         });
         app.inspector_history = vec![
             std::path::PathBuf::from("first.gguf"),
@@ -3957,6 +4084,41 @@ mod tests {
         let _ = view(&app);
         app.inspector_filter = "nothing".to_string();
         let _ = view(&app);
+        if let Some(data) = &mut app.inspector {
+            data.metadata_checks.clear();
+            data.metadata_check_error = Some("cannot read header".to_string());
+        }
+        let _ = view(&app);
+    }
+
+    #[test]
+    fn target_families_cover_every_target_exactly_once() {
+        let all: Vec<Target> = Target::ALL.to_vec();
+        let groups = grouped_targets(&all);
+        let mut seen = Vec::new();
+        for (label, group) in &groups {
+            assert!(!label.is_empty());
+            assert!(!group.is_empty());
+            seen.extend(group.iter().copied());
+        }
+        assert_eq!(seen.len(), Target::ALL.len());
+        for target in Target::ALL {
+            assert_eq!(
+                seen.iter().filter(|seen| **seen == target).count(),
+                1,
+                "{} is missing or duplicated",
+                target.short()
+            );
+        }
+        let standard: Vec<Target> = Target::ALL
+            .iter()
+            .copied()
+            .filter(|target| !target.is_ternary())
+            .collect();
+        assert!(grouped_targets(&standard)
+            .iter()
+            .all(|(label, _)| *label != "Ternary"));
+        assert!(grouped_targets(&[]).is_empty());
     }
 
     #[test]

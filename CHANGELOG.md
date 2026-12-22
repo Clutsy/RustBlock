@@ -24,7 +24,8 @@ body.
   exits non-zero below the threshold.
 - **Static rope-pair validation.** `meta --validate` rejects a
   `rope.dimension_count` that is not a whole, even number or that exceeds the
-  attention head dimension.
+  attention head dimension. The GUI Inspector shows the same static checks
+  under METADATA CHECKS (PASS line or issue list).
 
 ### Changed
 
@@ -32,16 +33,23 @@ body.
   Q5_K uses the library encoder (the 0.5-specific workaround is removed) and
   decoder shapes follow the library's row-major convention.
 - The target count is 24 in the CLI, GUI, README and showcase page.
+- **GUI polish.** Format targets are grouped under small labels (Lossless
+  reblock, Float, Legacy block, K-quant, Mixed K-quant, IQ / FP4 / 1-bit) in
+  the Convert rail and the Inspector block editor. The Off/Structure/Full
+  verification buttons show their hint on hover, `Esc` closes the topmost open
+  layer, and the help modal now describes the single right-rail FORMAT, the
+  IQ4 targets and the Inspector metadata checks.
 
 ### Checks
 
 - `cargo fmt --all -- --check`
 - `cargo clippy --workspace --all-targets -- -D warnings`
 - `cargo test --workspace`: core 50, advanced 14, end-to-end 8, transcode 17,
-  GUI 33; the parity test is ignored because it needs `llama-quantize`.
+  GUI 36; the parity test is ignored because it needs `llama-quantize`.
 - IQ4_NL/IQ4_XS are covered by synthetic full-verification tests. They were
   not run through `quantize_parity` against llama.cpp and not loaded in a live
-  runtime. The GUI grid was not inspected in a running window.
+  runtime. The GUI grouped grid, tooltips, Escape handling and Inspector
+  checks were view-tested but not inspected in a running window.
 
 ## [0.3.0] - 2026-12-09
 
