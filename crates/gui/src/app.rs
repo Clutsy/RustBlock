@@ -26,8 +26,8 @@ use crate::edit::{self, EditEvent};
 use crate::hf::{self, HfEvent, HfFile, HfModel, HfSort};
 use crate::model::{
     analyze, human_bytes, human_duration, looks_prism_ternary_name, looks_quantized_name,
-    output_path, path_key, DownloadState, FileKind, InspectorData, Job, JobStatus, OutputMode,
-    RunState, Settings, Source,
+    output_path, path_key, DownloadState, FileKind, InspectorData, InspectorPane, Job, JobStatus,
+    OutputMode, RunState, Settings, Source,
 };
 use crate::theme::{self, ERROR, MUTED, OK, WARN};
 use crate::update::{self, Check, UpdateEvent, UpdateInfo};
@@ -380,6 +380,7 @@ pub enum Message {
     InspectorOpenRecent(PathBuf),
     InspectorFilterChanged(String),
     InspectorSelect(usize),
+    InspectorPane(InspectorPane),
     InspectorEditTarget(Target),
     InspectorEditOutput(String),
     InspectorWriteBlock,
@@ -464,6 +465,7 @@ pub struct RustBlock {
     pub inspector_input: String,
     pub inspector_filter: String,
     pub inspector_selected: Option<usize>,
+    pub inspector_pane: InspectorPane,
     pub inspector_target: Target,
     pub inspector_output: String,
     pub edit_rx: Option<Receiver<EditEvent>>,
@@ -620,6 +622,7 @@ impl RustBlock {
             inspector_input: String::new(),
             inspector_filter: String::new(),
             inspector_selected: None,
+            inspector_pane: InspectorPane::Report,
             inspector_target: Target::Q8_0,
             inspector_output: String::new(),
             edit_rx: None,
@@ -1328,7 +1331,11 @@ impl RustBlock {
                     });
                 }
             }
-            Message::InspectorSelect(index) => self.inspector_selected = Some(index),
+            Message::InspectorSelect(index) => {
+                self.inspector_selected = Some(index);
+                self.inspector_pane = InspectorPane::Block;
+            }
+            Message::InspectorPane(pane) => self.inspector_pane = pane,
             Message::InspectorEditTarget(target) => self.inspector_target = target,
             Message::InspectorEditOutput(value) => self.inspector_output = value,
             Message::InspectorWriteBlock => self.write_block(),
@@ -2423,6 +2430,7 @@ impl RustBlock {
         self.inspector = None;
         self.inspector_error = None;
         self.inspector_selected = None;
+        self.inspector_pane = InspectorPane::Report;
         self.edit_error = None;
         self.edit_done = None;
         if self.edit_worker.is_none() {

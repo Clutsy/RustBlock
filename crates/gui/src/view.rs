@@ -21,15 +21,16 @@ use crate::deploy::Runtime;
 use crate::hf::{self, HfFile, HfModel, HfSort};
 use crate::model::{
     human_bytes, human_duration, human_speed, looks_prism_ternary_name, looks_quantized_name,
-    shorten, DownloadState, InspectorBlock, InspectorData, JobStatus, OutputMode, Settings, Source,
-    VerifyKind,
+    shorten, DownloadState, InspectorBlock, InspectorData, InspectorPane, JobStatus, OutputMode,
+    Settings, Source, VerifyKind,
 };
 use crate::theme::{
     self, ACCENT, ACCENT_DARK, BORDER, ERROR, INFO, INK, MUTED, OK, PANEL, PANEL_2, PANEL_3, STEEL,
     STEEL_LIGHT, TEXT, WARN, WELL,
 };
 use rustblock_core::{
-    conversion_workers, imatrix::find_tool, FitEstimate, Operation, Target, VerifyMode,
+    conversion_workers, imatrix::find_tool, FitEstimate, Operation, SecuritySeverity, Target,
+    VerifyMode,
 };
 use std::time::Duration;
 
@@ -39,9 +40,18 @@ fn spacer() -> iced::widget::Space {
 
 type El<'a> = Element<'a, Message>;
 
-/// Every scroller shares the thin steel bar from the theme.
+/// Every scroller shares the thin steel bar from the theme. The bar is
+/// embedded with a small gap so it never covers text or buttons.
 fn scroll<'a>(content: impl Into<El<'a>>) -> scrollable::Scrollable<'a, Message> {
-    scrollable(content).style(theme::scrollbar)
+    scrollable(content)
+        .direction(scrollable::Direction::Vertical(
+            scrollable::Scrollbar::new()
+                .width(10.0)
+                .scroller_width(6.0)
+                .margin(1.0)
+                .spacing(5.0),
+        ))
+        .style(theme::scrollbar)
 }
 
 const MONO: Font = Font::MONOSPACE;
@@ -793,22 +803,23 @@ fn convert_header(app: &RustBlock) -> El<'static> {
         spacer(),
         button(text("Clear all").size(10.5).color(MUTED))
             .on_press(Message::ClearQueue)
-            .padding(Padding::from([6.0, 10.0]))
+            .padding(Padding::from([7.0, 10.0]))
+            .height(Length::Fixed(34.0))
             .style(theme::ghost),
         button(text("Benchmark").size(10.5))
             .on_press_maybe(app.benchmark.is_none().then_some(Message::Benchmark))
-            .padding(Padding::from([6.0, 12.0]))
-            .height(Length::Fixed(32.0))
+            .padding(Padding::from([7.0, 14.0]))
+            .height(Length::Fixed(34.0))
             .style(theme::secondary),
-        button(text("Add files").size(12.0).color(INK))
+        button(text("Add files").size(11.0).color(INK))
             .on_press(Message::Browse)
-            .padding(Padding::from([6.0, 16.0]))
+            .padding(Padding::from([7.0, 14.0]))
             .height(Length::Fixed(34.0))
             .style(theme::primary),
-        button(text(label).size(12.5).color(INK))
+        button(text(label).size(11.5).color(INK))
             .on_press_maybe(can_start.then_some(Message::StartConvert))
-            .padding(Padding::from([8.0, 18.0]))
-            .height(Length::Fixed(38.0))
+            .padding(Padding::from([7.0, 18.0]))
+            .height(Length::Fixed(34.0))
             .style(theme::primary),
     ]
     .spacing(8)
@@ -960,15 +971,15 @@ fn empty_queue() -> El<'static> {
                 .font(MONO)
                 .color(STEEL_LIGHT),
             row![
-                button(text("Browse files").size(12.5).color(INK))
+                button(text("Browse files").size(12.0).color(INK))
                     .on_press(Message::Browse)
-                    .padding(Padding::from([9.0, 20.0]))
-                    .height(Length::Fixed(38.0))
+                    .padding(Padding::from([8.0, 18.0]))
+                    .height(Length::Fixed(36.0))
                     .style(theme::primary),
-                button(text("Discover models").size(12.5).color(ACCENT))
+                button(text("Discover models").size(12.0).color(ACCENT))
                     .on_press(Message::TabSelected(Tab::Discover))
-                    .padding(Padding::from([9.0, 18.0]))
-                    .height(Length::Fixed(38.0))
+                    .padding(Padding::from([8.0, 18.0]))
+                    .height(Length::Fixed(36.0))
                     .style(theme::accent_outline),
             ]
             .spacing(10),
@@ -1119,7 +1130,7 @@ fn job_card<'a>(app: &'a RustBlock, job: &'a crate::model::Job) -> El<'a> {
         actions = actions.push(
             button(text("Remove").size(10.0).color(MUTED))
                 .on_press(Message::RemoveJob(job.id))
-                .padding(Padding::from([4.0, 10.0]))
+                .padding(Padding::from([5.0, 10.0]))
                 .width(Length::Fill)
                 .style(theme::ghost),
         );
@@ -1922,15 +1933,18 @@ fn downloads_page(app: &RustBlock) -> El<'_> {
         spacer(),
         button(text("Clean partials").size(9.5).color(MUTED))
             .on_press(Message::ClearPartials)
-            .padding(Padding::from([5.0, 10.0]))
+            .padding(Padding::from([6.0, 10.0]))
+            .height(Length::Fixed(32.0))
             .style(theme::ghost),
         button(text("Open folder").size(10.5))
             .on_press(Message::OpenPath(app.settings.download_dir.clone()))
             .padding(Padding::from([6.0, 12.0]))
+            .height(Length::Fixed(32.0))
             .style(theme::secondary),
         button(text("Clear finished").size(10.0).color(MUTED))
             .on_press_maybe((!app.downloads.is_empty()).then_some(Message::ClearFinishedDownloads))
-            .padding(Padding::from([6.0, 10.0]))
+            .padding(Padding::from([6.0, 12.0]))
+            .height(Length::Fixed(32.0))
             .style(theme::ghost),
     ]
     .spacing(8)
@@ -2406,10 +2420,10 @@ fn download_card(download: &DownloadUi) -> El<'_> {
 // ----- Inspector ----------------------------------------------------------
 
 fn inspector_page(app: &RustBlock) -> El<'_> {
-    let mut header = row![
+    let header = row![
         column![
             text("Inspector").size(26.0).color(TEXT),
-            text("Every block in the file, one at a time, with a per-block type editor.")
+            text("Blocks, metadata checks and a static malware scan of the file.")
                 .size(10.5)
                 .color(MUTED),
         ]
@@ -2419,26 +2433,27 @@ fn inspector_page(app: &RustBlock) -> El<'_> {
             .on_input(Message::InspectorPathChanged)
             .on_submit(Message::InspectorLoad)
             .size(10.0)
-            .padding(Padding::from([7.0, 9.0]))
+            .padding(Padding::from([8.0, 9.0]))
             .width(Length::Fixed(270.0))
             .style(theme::text_field),
         button(text("Inspect").size(10.5))
             .on_press(Message::InspectorLoad)
             .padding(Padding::from([6.0, 12.0]))
+            .height(Length::Fixed(32.0))
             .style(theme::secondary),
         button(text("Refresh").size(10.5))
             .on_press(Message::InspectorRefresh)
             .padding(Padding::from([6.0, 12.0]))
-            .style(theme::ghost),
-        button(text("Open file").size(11.0).color(INK))
+            .height(Length::Fixed(32.0))
+            .style(theme::secondary),
+        button(text("Open file").size(10.5).color(INK))
             .on_press(Message::InspectorOpen)
-            .padding(Padding::from([7.0, 14.0]))
-            .height(Length::Fixed(34.0))
+            .padding(Padding::from([6.0, 14.0]))
+            .height(Length::Fixed(32.0))
             .style(theme::primary),
     ]
+    .spacing(8)
     .align_y(Alignment::Center);
-
-    header = header.push(spacer());
 
     let body: El<'_> = match &app.inspector {
         None => inspector_empty(app),
@@ -2457,7 +2472,9 @@ fn inspector_recent_strip(app: &RustBlock) -> El<'static> {
     if app.inspector_recent.is_empty() {
         return space().height(Length::Fixed(0.0)).into();
     }
-    let mut buttons = row![].spacing(5).align_y(Alignment::Center);
+    let back_ready = app.inspector_history_index > 0;
+    let forward_ready = app.inspector_history_index + 1 < app.inspector_history.len();
+    let mut chips = row![].spacing(5).align_y(Alignment::Center);
     for path in app.inspector_recent.iter().take(5) {
         let name = path
             .file_name()
@@ -2468,49 +2485,57 @@ fn inspector_recent_strip(app: &RustBlock) -> El<'static> {
             .as_ref()
             .is_some_and(|current| current == path);
         let chip_button = button(
-            text(shorten(&name, 24))
+            text(shorten(&name, 22))
                 .size(9.0)
                 .font(MONO)
                 .color(if active { TEXT } else { STEEL_LIGHT }),
         )
         .on_press(Message::InspectorOpenRecent(path.clone()))
-        .width(Length::Fixed(146.0))
-        .padding(Padding::from([5.0, 7.0]))
+        .width(Length::Fill)
+        .padding(Padding::from([5.0, 8.0]))
         .style(theme::list_row(active));
         let hint = container(text(path.display().to_string()).size(9.0).color(TEXT))
             .padding(7)
             .style(|_| theme::outlined(PANEL_2, BORDER, 6.0));
-        buttons = buttons.push(
-            iced::widget::tooltip(chip_button, hint, iced::widget::tooltip::Position::Bottom)
-                .gap(6)
-                .delay(Duration::from_millis(400)),
+        chips = chips.push(
+            container(
+                iced::widget::tooltip(chip_button, hint, iced::widget::tooltip::Position::Bottom)
+                    .gap(6)
+                    .delay(Duration::from_millis(400)),
+            )
+            .width(Length::FillPortion(1)),
         );
+    }
+    for _ in app.inspector_recent.len().min(5)..5 {
+        chips = chips.push(container(space()).width(Length::FillPortion(1)));
     }
     container(
         column![
             row![
                 section_label("RECENT MODELS"),
-                button(text("← Back").size(9.0).color(STEEL_LIGHT))
-                    .on_press_maybe(
-                        (app.inspector_history_index > 0).then_some(Message::InspectorBack),
-                    )
-                    .padding(Padding::from([3.0, 6.0]))
-                    .style(theme::secondary),
-                button(text("Forward →").size(9.0).color(STEEL_LIGHT))
-                    .on_press_maybe(
-                        (app.inspector_history_index + 1 < app.inspector_history.len())
-                            .then_some(Message::InspectorForward),
-                    )
-                    .padding(Padding::from([3.0, 6.0]))
-                    .style(theme::secondary),
                 spacer(),
-                text("switch between inspected models")
-                    .size(8.5)
-                    .color(MUTED),
+                button(text("← Back").size(9.0).color(if back_ready {
+                    STEEL_LIGHT
+                } else {
+                    MUTED
+                }))
+                .on_press_maybe(back_ready.then_some(Message::InspectorBack))
+                .padding(Padding::from([3.0, 8.0]))
+                .height(Length::Fixed(24.0))
+                .style(theme::secondary),
+                button(text("Forward →").size(9.0).color(if forward_ready {
+                    STEEL_LIGHT
+                } else {
+                    MUTED
+                }),)
+                .on_press_maybe(forward_ready.then_some(Message::InspectorForward))
+                .padding(Padding::from([3.0, 8.0]))
+                .height(Length::Fixed(24.0))
+                .style(theme::secondary),
             ]
             .spacing(6)
             .align_y(Alignment::Center),
-            buttons,
+            chips,
         ]
         .spacing(5),
     )
@@ -2524,7 +2549,7 @@ fn inspector_empty(app: &RustBlock) -> El<'_> {
     container(
         column![
             text("Open a GGUF").size(17.0).color(TEXT),
-            text("Drop a .gguf anywhere in this window, pick one, or paste its path: every block is listed with its type, shape and size, and each one can be re-encoded on its own.")
+            text("Drop a .gguf anywhere in this window, pick one, or paste its path: every block is listed with its type, shape and size, and the file gets a static security check.")
                 .size(10.5)
                 .color(MUTED),
             match &app.inspector_error {
@@ -2570,6 +2595,31 @@ fn inspector_loaded<'a>(app: &'a RustBlock, data: &'a InspectorData) -> El<'a> {
         scroll(rows).height(Length::Fill).into()
     };
 
+    let columns = row![
+        text("#")
+            .size(8.5)
+            .font(MONO)
+            .color(STEEL)
+            .width(Length::Fixed(28.0)),
+        text("NAME")
+            .size(8.5)
+            .font(MONO)
+            .color(STEEL)
+            .width(Length::Fill),
+        text("TYPE")
+            .size(8.5)
+            .font(MONO)
+            .color(STEEL)
+            .width(Length::Fixed(78.0)),
+        text("SIZE")
+            .size(8.5)
+            .font(MONO)
+            .color(STEEL)
+            .width(Length::Fixed(62.0)),
+    ]
+    .spacing(8)
+    .padding(Padding::from([0.0, 7.0]));
+
     let left = container(
         column![
             row![
@@ -2586,6 +2636,7 @@ fn inspector_loaded<'a>(app: &'a RustBlock, data: &'a InspectorData) -> El<'a> {
                 .size(9.5)
                 .padding(Padding::from([6.0, 8.0]))
                 .style(theme::text_field),
+            columns,
             list,
         ]
         .spacing(8)
@@ -2596,11 +2647,45 @@ fn inspector_loaded<'a>(app: &'a RustBlock, data: &'a InspectorData) -> El<'a> {
     .padding(10)
     .style(|_| theme::outlined(PANEL, BORDER, 8.0));
 
-    let right = container(scroll(inspector_details(app, data)).height(Length::Fill))
-        .width(Length::Fixed(444.0))
-        .height(Length::Fill)
-        .padding(12)
-        .style(|_| theme::outlined(PANEL, BORDER, 8.0));
+    let pane_button = |label: &'static str, pane: InspectorPane| {
+        let selected = app.inspector_pane == pane;
+        button(
+            text(label)
+                .size(10.0)
+                .color(if selected { INK } else { STEEL_LIGHT }),
+        )
+        .on_press(Message::InspectorPane(pane))
+        .width(Length::Fixed(92.0))
+        .padding(Padding::from([6.0, 4.0]))
+        .style(theme::segment(selected))
+    };
+    let tabs = row![
+        pane_button("Report", InspectorPane::Report),
+        pane_button("Block", InspectorPane::Block),
+        spacer(),
+        text(match app.inspector_pane {
+            InspectorPane::Report => "file facts, security and checks",
+            InspectorPane::Block => "per-block type editor",
+        })
+        .size(8.5)
+        .color(MUTED),
+    ]
+    .spacing(4)
+    .align_y(Alignment::Center);
+
+    let pane: El<'a> = match app.inspector_pane {
+        InspectorPane::Report => inspector_report(data),
+        InspectorPane::Block => inspector_block_pane(app, data),
+    };
+    let right = container(
+        column![tabs, divider(), scroll(pane).height(Length::Fill)]
+            .spacing(8)
+            .height(Length::Fill),
+    )
+    .width(Length::Fixed(452.0))
+    .height(Length::Fill)
+    .padding(12)
+    .style(|_| theme::outlined(PANEL, BORDER, 8.0));
 
     row![left, right].spacing(12).height(Length::Fill).into()
 }
@@ -2613,13 +2698,18 @@ fn block_row<'a>(app: &'a RustBlock, data: &'a InspectorData, index: usize) -> E
             text(format!("{index:>4}"))
                 .size(8.5)
                 .font(MONO)
-                .color(STEEL),
-            text(shorten(&block.name, 54))
+                .color(STEEL)
+                .width(Length::Fixed(28.0)),
+            text(shorten(&block.name, 50))
                 .size(9.5)
                 .font(MONO)
                 .color(if selected { TEXT } else { STEEL_LIGHT })
                 .width(Length::Fill),
-            text(block.type_name).size(8.5).font(MONO).color(MUTED),
+            text(block.type_name)
+                .size(8.5)
+                .font(MONO)
+                .color(MUTED)
+                .width(Length::Fixed(78.0)),
             text(human_bytes(block.bytes))
                 .size(8.5)
                 .font(MONO)
@@ -2636,30 +2726,133 @@ fn block_row<'a>(app: &'a RustBlock, data: &'a InspectorData, index: usize) -> E
     .into()
 }
 
-fn inspector_details<'a>(app: &'a RustBlock, data: &'a InspectorData) -> El<'a> {
-    let mut body = column![].spacing(8).width(Length::Fill);
+fn inspector_report<'a>(data: &'a InspectorData) -> El<'a> {
+    column![security_section(data), divider(), file_summary(data)]
+        .spacing(10)
+        .width(Length::Fill)
+        .into()
+}
 
-    let selected = app
+fn inspector_block_pane<'a>(app: &'a RustBlock, data: &'a InspectorData) -> El<'a> {
+    match app
         .inspector_selected
-        .and_then(|index| data.blocks.get(index).map(|block| (index, block)));
-    match selected {
-        Some((index, block)) => body = body.push(block_editor(app, block, index)),
-        None => {
-            body = body.push(
-                column![
-                    text("No block selected").size(13.0).color(TEXT),
-                    text("Pick a block from the list to see its layout and re-encode it.")
-                        .size(9.5)
-                        .color(MUTED),
-                ]
-                .spacing(4),
-            );
-        }
+        .and_then(|index| data.blocks.get(index).map(|block| (index, block)))
+    {
+        Some((index, block)) => block_editor(app, block, index),
+        None => column![
+            text("No block selected").size(13.0).color(TEXT),
+            text("Pick a block from the list to see its layout and re-encode it.")
+                .size(9.5)
+                .color(MUTED),
+        ]
+        .spacing(4)
+        .into(),
     }
+}
 
-    body = body.push(divider());
-    body = body.push(file_summary(data));
+fn security_section(data: &InspectorData) -> El<'_> {
+    let mut body = column![section_label("SECURITY CHECK")]
+        .spacing(8)
+        .width(Length::Fill);
+    if let Some(error) = &data.security_error {
+        body = body.push(
+            text(format!("Security scan could not run: {error}"))
+                .size(9.5)
+                .color(ERROR),
+        );
+        return body.into();
+    }
+    let Some(report) = &data.security else {
+        body = body.push(text("Security scan unavailable.").size(9.5).color(MUTED));
+        return body.into();
+    };
+    let (verdict, color, summary) = match report.worst() {
+        Some(SecuritySeverity::Danger) => (
+            "DANGER".to_string(),
+            ERROR,
+            "Do not load this file in a runtime until you review the findings below.".to_string(),
+        ),
+        Some(SecuritySeverity::Warning) => (
+            "REVIEW".to_string(),
+            WARN,
+            "No executable code was found, but the file has unusual content. Read the findings."
+                .to_string(),
+        ),
+        Some(SecuritySeverity::Info) => (
+            "NOTES".to_string(),
+            INFO,
+            format!("{} note(s) from the static scan.", report.findings.len()),
+        ),
+        None => (
+            "NO RED FLAGS".to_string(),
+            OK,
+            "No dangerous template code, hidden payload or odd structure was found.".to_string(),
+        ),
+    };
+    body = body.push(
+        row![
+            chip(verdict, PANEL_3, color),
+            text(summary)
+                .size(9.5)
+                .color(if report.is_clean() {
+                    MUTED
+                } else {
+                    STEEL_LIGHT
+                })
+                .width(Length::Fill),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center),
+    );
+    for finding in &report.findings {
+        let color = severity_color(finding.severity);
+        body = body.push(
+            container(
+                column![
+                    row![
+                        chip(finding.severity.label(), PANEL_3, color),
+                        text(finding.category).size(8.5).font(MONO).color(MUTED),
+                    ]
+                    .spacing(6)
+                    .align_y(Alignment::Center),
+                    text(finding.title.as_str()).size(10.0).color(TEXT),
+                    text(finding.detail.as_str()).size(9.0).color(STEEL_LIGHT),
+                ]
+                .spacing(3),
+            )
+            .padding(8)
+            .width(Length::Fill)
+            .style(move |_| theme::outlined(PANEL_2, color, 6.0)),
+        );
+    }
+    if report.partial_scan {
+        body = body.push(
+            text("The tail is larger than the scanned window; only the first and last 4 MiB were checked.")
+                .size(8.5)
+                .color(WARN),
+        );
+    }
+    if !report.template_checked {
+        body = body.push(
+            text("No chat template in this file, so no template code was checked.")
+                .size(8.5)
+                .color(MUTED),
+        );
+    }
+    body = body.push(
+        text("Static scan only: header, chat template, alignment padding and the end of the file. It is not proof that a model is safe; keep untrusted models in a sandbox.")
+            .size(8.5)
+            .color(MUTED),
+    );
     body.into()
+}
+
+fn severity_color(severity: SecuritySeverity) -> Color {
+    match severity {
+        SecuritySeverity::Danger => ERROR,
+        SecuritySeverity::Warning => WARN,
+        SecuritySeverity::Info => INFO,
+    }
 }
 
 fn block_editor<'a>(app: &'a RustBlock, block: &'a InspectorBlock, index: usize) -> El<'a> {
@@ -3027,15 +3220,18 @@ fn log_panel(app: &RustBlock) -> El<'_> {
             .style(theme::text_field),
         button(text("Copy log").size(9.5))
             .on_press(Message::CopyLog)
-            .padding(Padding::from([4.0, 10.0]))
+            .padding(Padding::from([5.0, 10.0]))
+            .height(Length::Fixed(26.0))
             .style(theme::secondary),
         button(text("Clear").size(9.5))
             .on_press(Message::ClearLog)
-            .padding(Padding::from([4.0, 10.0]))
+            .padding(Padding::from([5.0, 10.0]))
+            .height(Length::Fixed(26.0))
             .style(theme::secondary),
         button(text("Close").size(9.5).color(INK))
             .on_press(Message::ToggleLog)
-            .padding(Padding::from([4.0, 12.0]))
+            .padding(Padding::from([5.0, 12.0]))
+            .height(Length::Fixed(26.0))
             .style(theme::primary),
     ]
     .spacing(8)
@@ -3089,8 +3285,9 @@ fn help_modal<'a>(app: &'a RustBlock) -> El<'a> {
         ("GPU not detected", "When VRAM is unknown the badge uses system RAM and marks VRAM as not detected. RustBlock never assumes a GPU."),
         ("Benchmark", "Run llama-bench on the newest finished model, or on the first queued file. The result appears above the queue; install llama.cpp tools or set LLAMA_BENCH."),
         ("Updates", "RustBlock checks GitHub Releases on launch. When a newer version exists, Settings shows Install update: it downloads the release installer and restarts the app."),
-        ("GGUF inspector", "Facts, metadata and the tensor type histogram with byte sizes, straight from the file. Back and Forward walk the models you opened; RECENT MODELS keeps the last eight so you can switch between them without reopening the picker."),
+        ("GGUF inspector", "The Report tab shows facts, the static security scan, metadata checks, the tensor type histogram with byte sizes and the metadata. The Block tab edits one tensor's type at a time. Back and Forward walk the models you opened; RECENT MODELS keeps the last eight so you can switch between them without reopening the picker."),
         ("Metadata checks", "The Inspector runs the same static checks as rustblock meta --validate: rope frequency and scaling values, rope dimensions (whole, even and inside the attention head), context length, embedding and head counts, and the chat template syntax. Runtime rope pairing and template behaviour still need a runtime."),
+        ("Security check", "A static malware scan of the GGUF, at the top of the Report tab. It checks the chat template for sandbox escapes and hidden shell commands (PowerShell, cmd, curl, base64), looks for executables, archives or command strings after the last tensor, non-zero alignment padding, GGUF/ZIP polyglots, high-entropy hidden data, and duplicate or ambiguous metadata and tensor names. It never executes anything. A clean result is not proof that a model is safe: loader bugs and prompt injection cannot be ruled out statically, so keep untrusted models in a sandbox."),
         ("Shortcuts", "Ctrl+O add files · Ctrl+S start · Ctrl+L log · F1 help · Esc close the open dialog or log"),
     ];
     let mut content = column![
@@ -3149,11 +3346,13 @@ fn requantize_modal() -> El<'static> {
                 row![
                     button(text("Cancel").size(11.0).color(INK))
                         .on_press(Message::ConfirmRequantize(false))
-                        .padding(Padding::from([7.0, 18.0]))
+                        .padding(Padding::from([7.0, 16.0]))
+                        .height(Length::Fixed(32.0))
                         .style(theme::secondary),
                     button(text("Compress anyway").size(11.0).color(INK))
                         .on_press(Message::ConfirmRequantize(true))
-                        .padding(Padding::from([7.0, 18.0]))
+                        .padding(Padding::from([7.0, 16.0]))
+                        .height(Length::Fixed(32.0))
                         .style(theme::primary),
                 ]
                 .spacing(8),
@@ -3414,13 +3613,15 @@ fn settings_modal(app: &RustBlock) -> El<'_> {
             ]
             .spacing(1),
             spacer(),
-            button(text("Reset defaults").size(10.0))
+            button(text("Reset defaults").size(10.5))
                 .on_press(Message::ResetSettings)
                 .padding(Padding::from([7.0, 14.0]))
+                .height(Length::Fixed(34.0))
                 .style(theme::secondary),
-            button(text("Done").size(11.0).color(INK))
+            button(text("Done").size(10.5).color(INK))
                 .on_press(Message::ToggleSettings)
                 .padding(Padding::from([7.0, 22.0]))
+                .height(Length::Fixed(34.0))
                 .style(theme::primary),
         ]
         .spacing(8)
@@ -3628,6 +3829,7 @@ fn deploy_modal(app: &RustBlock) -> El<'_> {
             button(text("Open folder").size(10.0))
                 .on_press(Message::OpenPath(folder))
                 .padding(Padding::from([6.0, 12.0]))
+                .height(Length::Fixed(30.0))
                 .style(theme::secondary),
         );
     }
@@ -3636,6 +3838,7 @@ fn deploy_modal(app: &RustBlock) -> El<'_> {
             button(text("Cancel").size(10.0).color(MUTED))
                 .on_press(Message::DeployCancel)
                 .padding(Padding::from([6.0, 14.0]))
+                .height(Length::Fixed(30.0))
                 .style(theme::ghost),
         );
     } else {
@@ -3643,6 +3846,7 @@ fn deploy_modal(app: &RustBlock) -> El<'_> {
             button(text("Close").size(10.5))
                 .on_press(Message::DeployClose)
                 .padding(Padding::from([6.0, 16.0]))
+                .height(Length::Fixed(30.0))
                 .style(theme::secondary),
         );
     }
@@ -3785,10 +3989,12 @@ fn lora_modal(app: &RustBlock) -> El<'_> {
             button(text("Close").size(10.5))
                 .on_press_maybe((!lora.busy).then_some(Message::LoraClose))
                 .padding(Padding::from([6.0, 16.0]))
+                .height(Length::Fixed(30.0))
                 .style(theme::secondary),
             button(text(if lora.busy { "Merging…" } else { "Merge" }).size(10.5).color(INK))
                 .on_press_maybe(can_apply.then_some(Message::LoraApply))
                 .padding(Padding::from([6.0, 18.0]))
+                .height(Length::Fixed(30.0))
                 .style(theme::primary),
         ]
         .spacing(8)
@@ -3817,10 +4023,12 @@ fn confirm_close_modal() -> El<'static> {
                     button(text("Keep working").size(11.0))
                         .on_press(Message::ConfirmClose(false))
                         .padding(Padding::from([7.0, 16.0]))
+                        .height(Length::Fixed(32.0))
                         .style(theme::secondary),
                     button(text("Quit anyway").size(11.0).color(INK))
                         .on_press(Message::ConfirmClose(true))
                         .padding(Padding::from([7.0, 16.0]))
+                        .height(Length::Fixed(32.0))
                         .style(theme::primary),
                 ]
                 .spacing(8),
@@ -4069,6 +4277,18 @@ mod tests {
                 "KV head count 8 exceeds attention head count 4".to_string(),
             )],
             metadata_check_error: None,
+            security: Some(rustblock_core::SecurityReport {
+                findings: vec![rustblock_core::SecurityFinding {
+                    severity: SecuritySeverity::Danger,
+                    category: "chat template",
+                    title: "Dangerous code in chat template".to_string(),
+                    detail: "`tokenizer.chat_template` contains: PowerShell".to_string(),
+                }],
+                trailing_bytes: 64,
+                partial_scan: false,
+                template_checked: true,
+            }),
+            security_error: None,
         });
         app.inspector_history = vec![
             std::path::PathBuf::from("first.gguf"),
@@ -4079,14 +4299,32 @@ mod tests {
             std::path::PathBuf::from("model.gguf"),
             std::path::PathBuf::from("first.gguf"),
         ];
+        app.inspector_pane = InspectorPane::Report;
         let _ = view(&app);
+        app.inspector_pane = InspectorPane::Block;
+        let _ = view(&app);
+        app.inspector_selected = None;
+        let _ = view(&app);
+        app.inspector_selected = Some(1);
         app.inspector_filter = "q4_k".to_string();
         let _ = view(&app);
         app.inspector_filter = "nothing".to_string();
         let _ = view(&app);
+        app.inspector_pane = InspectorPane::Report;
         if let Some(data) = &mut app.inspector {
             data.metadata_checks.clear();
             data.metadata_check_error = Some("cannot read header".to_string());
+            data.security = Some(rustblock_core::SecurityReport {
+                findings: Vec::new(),
+                trailing_bytes: 0,
+                partial_scan: true,
+                template_checked: false,
+            });
+        }
+        let _ = view(&app);
+        if let Some(data) = &mut app.inspector {
+            data.security = None;
+            data.security_error = Some("cannot scan".to_string());
         }
         let _ = view(&app);
     }

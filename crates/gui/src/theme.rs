@@ -283,9 +283,36 @@ pub fn list_row(selected: bool) -> impl Fn(&Theme, button::Status) -> button::St
 
 // ----- Scrollbars ------------------------------------------------------
 
-/// Thin steel scrollbar on a transparent rail: visible when needed, never a
-/// bright band between two panels.
-pub fn scrollbar(_: &Theme, _: scrollable::Status) -> scrollable::Style {
+/// Thin steel scrollbar on a transparent rail: quiet at rest, clearer on hover
+/// and light when dragged so the thumb is easy to grab.
+pub fn scrollbar(_: &Theme, status: scrollable::Status) -> scrollable::Style {
+    let (hovered, dragged) = match status {
+        scrollable::Status::Hovered {
+            is_horizontal_scrollbar_hovered,
+            is_vertical_scrollbar_hovered,
+            ..
+        } => (
+            is_horizontal_scrollbar_hovered || is_vertical_scrollbar_hovered,
+            false,
+        ),
+        scrollable::Status::Dragged {
+            is_horizontal_scrollbar_dragged,
+            is_vertical_scrollbar_dragged,
+            ..
+        } => (
+            false,
+            is_horizontal_scrollbar_dragged || is_vertical_scrollbar_dragged,
+        ),
+        _ => (false, false),
+    };
+    let scroller_alpha = if dragged {
+        0.9
+    } else if hovered {
+        0.72
+    } else {
+        0.42
+    };
+    let scroller_color = if dragged { ACCENT } else { STEEL };
     let rail = scrollable::Rail {
         background: None,
         border: Border {
@@ -294,7 +321,10 @@ pub fn scrollbar(_: &Theme, _: scrollable::Status) -> scrollable::Style {
             radius: 3.0.into(),
         },
         scroller: scrollable::Scroller {
-            background: Background::Color(Color { a: 0.6, ..STEEL }),
+            background: Background::Color(Color {
+                a: scroller_alpha,
+                ..scroller_color
+            }),
             border: Border {
                 color: Color::TRANSPARENT,
                 width: 0.0,

@@ -441,6 +441,14 @@ impl InspectorBlock {
     }
 }
 
+/// Right pane of the Inspector: the file report with the security scan, or
+/// the editor for the selected block.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InspectorPane {
+    Report,
+    Block,
+}
+
 /// A loaded GGUF for the inspector view: facts, metadata, tensor histogram
 /// and the memory estimate. `open` returns `None` for unreadable files.
 #[derive(Debug, Clone)]
@@ -467,6 +475,10 @@ pub struct InspectorData {
     pub metadata_checks: Vec<(String, String)>,
     /// Why the checks could not run, when validation failed to read the file.
     pub metadata_check_error: Option<String>,
+    /// Static malware scan of the chat template, padding and trailing bytes.
+    pub security: Option<rustblock_core::SecurityReport>,
+    /// Why the security scan could not run.
+    pub security_error: Option<String>,
 }
 
 impl InspectorData {
@@ -483,6 +495,10 @@ impl InspectorData {
                 None,
             ),
             Err(error) => (Vec::new(), Some(error.to_string())),
+        };
+        let (security, security_error) = match rustblock_core::scan_security(path) {
+            Ok(report) => (Some(report), None),
+            Err(error) => (None, Some(error.to_string())),
         };
         let fit = estimate_fit(
             path,
@@ -548,6 +564,8 @@ impl InspectorData {
             fit,
             metadata_checks,
             metadata_check_error,
+            security,
+            security_error,
         })
     }
 }

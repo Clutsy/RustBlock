@@ -29,6 +29,7 @@ pub mod recipe;
 pub mod safetensors;
 pub mod safetensors_gguf;
 pub mod safetensors_native;
+pub mod security;
 pub mod transcode;
 pub mod types;
 
@@ -100,6 +101,7 @@ pub use safetensors_native::{
     dequantize_file as dequantize_safetensors_file, inspect_file as inspect_safetensors,
     NativeError as SafetensorsNativeError, NativeReport as SafetensorsNativeReport,
 };
+pub use security::{scan as scan_security, SecurityFinding, SecurityReport, SecuritySeverity};
 pub use transcode::{
     conversion_workers, imatrix_weighted_tensors, retarget_tensors, source_supported, transcode,
     transcode_with_imatrix, transcode_with_overrides, Operation, Target,

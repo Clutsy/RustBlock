@@ -26,6 +26,14 @@ body.
   `rope.dimension_count` that is not a whole, even number or that exceeds the
   attention head dimension. The GUI Inspector shows the same static checks
   under METADATA CHECKS (PASS line or issue list).
+- **Static GGUF security scan.** `rustblock_core::scan_security` inspects a
+  model without executing it: chat templates for sandbox escapes and hidden
+  shell commands (PowerShell, cmd, curl, base64 blobs, hidden directives),
+  executables, archives or command strings after the last tensor, non-zero
+  header and tensor padding, GGUF/ZIP polyglots, high-entropy hidden data, and
+  duplicate or NUL metadata and tensor names. The Inspector Report tab shows
+  the verdict (NO RED FLAGS / REVIEW / DANGER) and each finding. A clean
+  result is a static check, not proof that the file is safe.
 
 ### Changed
 
@@ -38,18 +46,27 @@ body.
   the Convert rail and the Inspector block editor. The Off/Structure/Full
   verification buttons show their hint on hover, `Esc` closes the topmost open
   layer, and the help modal now describes the single right-rail FORMAT, the
-  IQ4 targets and the Inspector metadata checks.
+  IQ4 targets, the Inspector metadata checks and the security scan. Page
+  header buttons and modal footers use one height and padding, and lists use a
+  thin embedded scrollbar with hover and drag states. The Inspector adds
+  Report/Block tabs, a SECURITY CHECK section, block-list column headers and
+  equal-width recent-model chips.
 
 ### Checks
 
 - `cargo fmt --all -- --check`
 - `cargo clippy --workspace --all-targets -- -D warnings`
-- `cargo test --workspace`: core 50, advanced 14, end-to-end 8, transcode 17,
+- `cargo test --workspace`: core 54, advanced 14, end-to-end 8, transcode 17,
   GUI 36; the parity test is ignored because it needs `llama-quantize`.
 - IQ4_NL/IQ4_XS are covered by synthetic full-verification tests. They were
   not run through `quantize_parity` against llama.cpp and not loaded in a live
-  runtime. The GUI grouped grid, tooltips, Escape handling and Inspector
-  checks were view-tested but not inspected in a running window.
+  runtime. The security scan is covered by synthetic fixtures only (clean
+  template, sandbox escape with duplicate template keys, appended PE payload
+  with PowerShell commands, non-zero padding, GGUF/ZIP polyglot); it was not
+  run against a known malicious Hub model, an antivirus or a runtime exploit.
+  The GUI Inspector Report/Block tabs and SECURITY CHECK view were inspected in
+  a running window on 22 December with a synthetic malicious GGUF; scrollbar
+  hover/drag and tooltips were not checked by hand.
 
 ## [0.3.0] - 2026-12-09
 
